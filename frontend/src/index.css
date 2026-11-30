@@ -63,6 +63,9 @@
   --limited-accent: #E5853C;
   --limited-muted: rgba(229, 133, 60, 0.14);
   --limited-glow: rgba(229, 133, 60, 0.18);
+
+  --subcat-scrollbar-thumb: #6E685F;
+  --subcat-scrollbar-track: transparent;
 }
 
 /* ═══════════════════════════════════════════
@@ -115,6 +118,9 @@
   --limited-accent: #C2591A;
   --limited-muted: rgba(194, 89, 26, 0.1);
   --limited-glow: rgba(194, 89, 26, 0.15);
+
+  --subcat-scrollbar-thumb: #8A8074;
+  --subcat-scrollbar-track: transparent;
 }
 
 /* ═══════════════════════════════════════════
@@ -1038,10 +1044,43 @@ dialog.bottom-sheet-dialog[open] {
 }
 
 /* Sticky Subcategory Quick-Jump Chips */
-.subcat-nav {
+@property --fade-start {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes subcat-reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+
+@keyframes subcat-hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+
+.subcat-nav-wrap {
   position: sticky;
   top: 0;
   z-index: 12;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: -4px 0 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--divider);
+}
+
+.subcat-nav {
   display: flex;
   gap: 6px;
   width: 100%;
@@ -1050,26 +1089,169 @@ dialog.bottom-sheet-dialog[open] {
   overflow-x: auto;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
-  scroll-snap-type: x proximity;
-  padding: 8px 0 10px;
-  margin: -4px 0 12px;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--divider);
-  scrollbar-width: none;
+  scroll-target-group: auto;
+  padding: 8px 2px 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--subcat-scrollbar-thumb) var(--subcat-scrollbar-track);
+  --fade-size: 2.75rem;
+  --fade-dir: right;
+  --fade-start-pos: 0;
+  --fade-end-pos: 100%;
+  scroll-padding-inline: var(--fade-size);
+  mask:
+    linear-gradient(black, black) no-clip subtract,
+    linear-gradient(to var(--fade-dir), black, transparent) var(--fade-start-pos) 0 / var(--fade-start) 100% no-repeat no-clip,
+    linear-gradient(to var(--fade-dir), transparent, black) var(--fade-end-pos) 0 / var(--fade-end) 100% no-repeat no-clip;
+  animation: subcat-reveal-fade-start linear both, subcat-hide-fade-end linear both;
+  animation-timeline: scroll(self inline);
+  animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
 }
 
-.subcat-nav::-webkit-scrollbar {
-  display: none;
+.subcat-nav:dir(rtl) {
+  --fade-dir: left;
+  --fade-start-pos: 100%;
+  --fade-end-pos: 0;
+}
+
+.subcat-nav.is-scrollable {
+  cursor: grab;
+}
+
+.subcat-nav.is-dragging {
+  cursor: grabbing;
+  user-select: none;
+  scroll-snap-type: none;
+  scroll-behavior: auto;
+}
+
+.subcat-nav.is-dragging .chip-btn {
+  cursor: grabbing;
+}
+
+@supports not (animation-timeline: scroll()) {
+  .subcat-nav {
+    transition: --fade-start 200ms, --fade-end 200ms;
+  }
+
+  .subcat-nav.more-start {
+    --fade-start: var(--fade-size);
+  }
+
+  .subcat-nav.more-end {
+    --fade-end: var(--fade-size);
+  }
+}
+
+@supports not (scrollbar-color: auto) {
+  .subcat-nav {
+    scrollbar-width: auto;
+  }
+
+  .subcat-nav::-webkit-scrollbar {
+    height: 6px;
+  }
+
+  .subcat-nav::-webkit-scrollbar-track {
+    background: var(--subcat-scrollbar-track);
+  }
+
+  .subcat-nav::-webkit-scrollbar-thumb {
+    background: var(--subcat-scrollbar-thumb);
+    border-radius: 3px;
+  }
+}
+
+.subcat-scroll-btn {
+  position: absolute;
+  top: 8px;
+  z-index: 2;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--divider-strong);
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 100ms var(--ease-out);
+}
+
+.subcat-scroll-btn-start {
+  left: 0;
+}
+
+.subcat-scroll-btn-end {
+  right: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .subcat-scroll-btn:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+    background: var(--surface-hover);
+  }
+}
+
+.subcat-scroll-btn:active {
+  transform: scale(0.94);
+}
+
+.subcat-scroll-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .subcat-nav .chip-btn {
+  position: relative;
   flex: none;
   scroll-snap-align: start;
   font-family: var(--font-sans);
   padding: 6px 10px;
+  text-decoration: none;
+}
+
+.subcat-nav .chip-btn:is(:target-current, .target-current) {
+  background: var(--primary-muted);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.subcat-nav .chip-btn:is(:target-current, .target-current)::after {
+  content: '';
+  position: absolute;
+  inset: auto 8px 0;
+  border-block-end: 2px solid currentColor;
+  pointer-events: none;
+}
+
+.menu-sub-section:focus:not(:focus-visible) {
+  outline: none;
 }
 
 @media (pointer: coarse) {
+  .subcat-nav {
+    scroll-snap-type: inline proximity;
+    padding: 8px 2px 10px;
+    scrollbar-width: none;
+  }
+
+  @supports not (scrollbar-color: auto) {
+    .subcat-nav::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .subcat-scroll-btn {
+    width: 34px;
+    height: 34px;
+    top: 11px;
+  }
+
   .spec-pill,
   .subcat-nav .chip-btn,
   .qty-btn {

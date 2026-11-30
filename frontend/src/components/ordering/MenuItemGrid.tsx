@@ -1,6 +1,14 @@
-import { useMemo, useState, useCallback } from 'react';
+import { useMemo, useState, useCallback, useRef, useEffect } from 'react';
 import classNames from 'classnames';
-import { Search, Flame, Zap, Loader2, UtensilsCrossed } from 'lucide-react';
+import {
+  Search,
+  Flame,
+  Zap,
+  Loader2,
+  UtensilsCrossed,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import { useStore, isDrinkItem } from '../../store';
 import type { MenuItem, FrequentOrderEntry } from '../../types';
 
@@ -20,6 +28,20 @@ export default function MenuItemGrid() {
   const newItemDisplayDays = useStore((s) => s.newItemDisplayDays);
 
   const [search, setSearch] = useState('');
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const [isDraggingSubcat, setIsDraggingSubcat] = useState(false);
+
+  const subcatNavRef = useRef<HTMLElement>(null);
+  const dragStateRef = useRef({
+    active: false,
+    pointerId: -1,
+    startX: 0,
+    startScrollLeft: 0,
+    moved: false,
+  });
+  const suppressClickUntilRef = useRef(0);
+  const suppressSpyUntilRef = useRef(0);
 
   const handleFrequentOrder = useCallback(
     (fo: FrequentOrderEntry) => {
@@ -113,6 +135,297 @@ export default function MenuItemGrid() {
     return finalMap;
   }, [menuItems, specialPrices, newItemDisplayDays]);
 
+  const subKeys = useMemo(() => Object.keys(groupedItems), [groupedItems]);
+  const showSubcatNav = !!selectedRestaurant && subKeys.length >= 3 && !search.trim();
+
+  const updateSubcatScrollState = useCallback(() => {
+    const el = subcatNavRef.current;
+    if (!el) {
+      setCanScrollLeft(false);
+      setCanScrollRight(false);
+      return;
+    }
+    const maxScrollLeft = el.scrollWidth - el.clientWidth;
+    setCanScrollLeft(el.scrollLeft > 2);
+    setCanScrollRight(maxScrollLeft - el.scrollLeft > 2);
+  }, []);
+
+  const revealChipInNav = useCallback((chipEl: HTMLElement) => {
+    const nav = subcatNavRef.current;
+    if (!nav) return;
+    const pad = 44;
+    const chipLeft = chipEl.offsetLeft;
+    const chipRight = chipLeft + chipEl.offsetWidth;
+    if (chipLeft - pad < nav.scrollLeft) {
+      nav.scrollTo({ left: Math.max(0, chipLeft - pad), behavior: 'smooth' });
+    } else if (chipRight + pad > nav.scrollLeft + nav.clientWidth) {
+      nav.scrollTo({ left: chipRight + pad - nav.clientWidth, behavior: 'smooth' });
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = subcatNavRef.current;
+    if (!el || !showSubcatNav) return;
+
+    el.scrollLeft = 0;
+
+    let cancelled = false;
+    const rafId = requestAnimationFrame(() => {
+      if (!cancelled) updateSubcatScrollState();
+    });
+
+    const onScroll = () => updateSubcatScrollState();
+    el.addEventListener('scroll', onScroll, { passive: true });
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => updateSubcatScrollState())
+        : null;
+    resizeObserver?.observe(el);
+
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+
+      const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+      const atStart = el.scrollLeft <= 1;
+      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
+      if ((delta < 0 && atStart) || (delta > 0 && atEnd)) return;
+
+      e.preventDefault();
+      el.scrollLeft += delta;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+
+    document.fonts?.ready.then(() => {
+      if (!cancelled) updateSubcatScrollState();
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+      resizeObserver?.disconnect();
+    };
+  }, [showSubcatNav, selectedRestaurant, subKeys, updateSubcatScrollState]);
+
+  useEffect(() => {
+    const nav = subcatNavRef.current;
+    if (!nav || !showSubcatNav) return;
+
+    const links = Array.from(nav.querySelectorAll<HTMLAnchorElement>('a.chip-btn'));
+    if (links.length === 0) return;
+
+    const supportsScrollTargetGroup =
+      typeof CSS !== 'undefined' && CSS.supports('scroll-target-group: auto');
+
+    if (supportsScrollTargetGroup) {
+      let lastCurrentLink: HTMLAnchorElement | null = null;
+
+      const syncNativeScrollSpy = (shouldReveal: boolean) => {
+        const currentLink = nav.querySelector<HTMLAnchorElement>('a.chip-btn:target-current');
+        links.forEach((link) => {
+          link.classList.remove('target-current');
+          link.setAttribute('aria-current', link === currentLink ? 'true' : 'false');
+        });
+        if (shouldReveal && currentLink && currentLink !== lastCurrentLink) {
+          revealChipInNav(currentLink);
+        }
+        lastCurrentLink = currentLink;
+      };
+
+      const rafId = requestAnimationFrame(() => syncNativeScrollSpy(false));
+
+      const onScrollEnd = () => syncNativeScrollSpy(true);
+      let scrollTimer: number | null = null;
+      const onScrollFallback = () => {
+        if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+        scrollTimer = window.setTimeout(() => syncNativeScrollSpy(true), 120);
+      };
+
+      const hasScrollEnd = 'onscrollend' in window;
+      if (hasScrollEnd) {
+        document.addEventListener('scrollend', onScrollEnd, { passive: true });
+      } else {
+        window.addEventListener('scroll', onScrollFallback, { passive: true });
+      }
+
+      return () => {
+        cancelAnimationFrame(rafId);
+        if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+        if (hasScrollEnd) {
+          document.removeEventListener('scrollend', onScrollEnd);
+        } else {
+          window.removeEventListener('scroll', onScrollFallback);
+        }
+      };
+    }
+
+    // Fallback for browsers without CSS scroll-target-group: IntersectionObserver
+    const sections = subKeys
+      .map((_, idx) => document.getElementById(`menu-sub-${idx}`))
+      .filter((el): el is HTMLElement => el !== null);
+    if (sections.length === 0) return;
+
+    const visibleIds = new Set<string>();
+
+    const setActiveById = (id: string, shouldReveal: boolean) => {
+      const currentActive = nav.querySelector<HTMLAnchorElement>('a.chip-btn.target-current');
+      if (currentActive?.getAttribute('href') === `#${id}`) return;
+
+      let activeLink: HTMLAnchorElement | null = null;
+      links.forEach((link) => {
+        const isActive = link.getAttribute('href') === `#${id}`;
+        link.classList.toggle('target-current', isActive);
+        link.setAttribute('aria-current', isActive ? 'true' : 'false');
+        if (isActive) activeLink = link;
+      });
+      if (shouldReveal && activeLink) {
+        revealChipInNav(activeLink);
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          const id = entry.target.getAttribute('id');
+          if (!id) return;
+          if (entry.isIntersecting) {
+            visibleIds.add(id);
+          } else {
+            visibleIds.delete(id);
+          }
+        });
+
+        if (performance.now() < suppressSpyUntilRef.current) return;
+
+        const firstVisible = sections.find((sec) => visibleIds.has(sec.id));
+        if (firstVisible) {
+          setActiveById(firstVisible.id, true);
+        }
+      },
+      { rootMargin: '-64px 0px -65% 0px', threshold: 0 },
+    );
+
+    sections.forEach((sec) => observer.observe(sec));
+
+    const onScrollBottomCheck = () => {
+      if (performance.now() < suppressSpyUntilRef.current) return;
+      const nearBottom =
+        window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24;
+      if (nearBottom) {
+        const lastSec = sections[sections.length - 1];
+        if (lastSec) setActiveById(lastSec.id, true);
+      }
+    };
+    window.addEventListener('scroll', onScrollBottomCheck, { passive: true });
+
+    setActiveById(sections[0].id, false);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', onScrollBottomCheck);
+    };
+  }, [showSubcatNav, selectedRestaurant, subKeys, revealChipInNav]);
+
+  const scrollSubcatBy = useCallback((direction: -1 | 1) => {
+    const el = subcatNavRef.current;
+    if (!el) return;
+    const step = Math.max(160, Math.round(el.clientWidth * 0.7));
+    el.scrollBy({ left: direction * step, behavior: 'smooth' });
+  }, []);
+
+  const handleSubcatPointerDown = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    const el = subcatNavRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+
+    dragStateRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startScrollLeft: el.scrollLeft,
+      moved: false,
+    };
+  }, []);
+
+  const handleSubcatPointerMove = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const state = dragStateRef.current;
+    if (!state.active || state.pointerId !== e.pointerId) return;
+    const el = subcatNavRef.current;
+    if (!el) return;
+
+    const dx = e.clientX - state.startX;
+    if (!state.moved && Math.abs(dx) > 5) {
+      state.moved = true;
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable
+      }
+      setIsDraggingSubcat(true);
+    }
+
+    if (state.moved) {
+      el.scrollLeft = state.startScrollLeft - dx;
+    }
+  }, []);
+
+  const handleSubcatPointerEnd = useCallback((e: React.PointerEvent<HTMLElement>) => {
+    const state = dragStateRef.current;
+    if (!state.active || state.pointerId !== e.pointerId) return;
+
+    const wasMoved = state.moved;
+    state.active = false;
+    state.moved = false;
+
+    const el = subcatNavRef.current;
+    if (el && el.hasPointerCapture(e.pointerId)) {
+      try {
+        el.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore release errors
+      }
+    }
+
+    setIsDraggingSubcat(false);
+    if (wasMoved) {
+      suppressClickUntilRef.current = performance.now() + 120;
+    }
+  }, []);
+
+  const handleSubcatClick = useCallback(
+    (e: React.MouseEvent<HTMLAnchorElement>, idx: number) => {
+      e.preventDefault();
+      if (performance.now() < suppressClickUntilRef.current) return;
+
+      const chipEl = e.currentTarget;
+      revealChipInNav(chipEl);
+
+      const supportsScrollTargetGroup =
+        typeof CSS !== 'undefined' && CSS.supports('scroll-target-group: auto');
+      if (!supportsScrollTargetGroup) {
+        suppressSpyUntilRef.current = performance.now() + 700;
+        const nav = subcatNavRef.current;
+        if (nav) {
+          nav.querySelectorAll<HTMLAnchorElement>('a.chip-btn').forEach((link) => {
+            const isActive = link === chipEl;
+            link.classList.toggle('target-current', isActive);
+            link.setAttribute('aria-current', isActive ? 'true' : 'false');
+          });
+        }
+      }
+
+      const targetSection = document.getElementById(`menu-sub-${idx}`);
+      if (targetSection) {
+        targetSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        targetSection.focus({ preventScroll: true });
+      }
+    },
+    [revealChipInNav],
+  );
+
   const handleCustomItem = () => {
     const price = Number(customItemPrice);
     if (customItemName.trim() && !isNaN(price) && customItemPrice !== '') {
@@ -134,8 +447,6 @@ export default function MenuItemGrid() {
   };
 
   if (!selectedRestaurant) return null;
-
-  const subKeys = Object.keys(groupedItems);
 
   const renderPrice = (m: MenuItem) => {
     const sp = specialPrices.get(`${m.restaurantId}-${m.id}`);
@@ -239,36 +550,70 @@ export default function MenuItemGrid() {
       </div>
 
       {/* Sticky Subcategory Quick-Jump Chips (shown when >= 3 groups) */}
-      {subKeys.length >= 3 && !search.trim() && (
-        <div className="subcat-nav" role="navigation" aria-label="餐點子分類快速跳轉">
-          {subKeys.map((sub, idx) => (
+      {showSubcatNav && (
+        <div className="subcat-nav-wrap">
+          {canScrollLeft && (
             <button
-              key={sub}
               type="button"
-              className="chip-btn"
-              onClick={() => {
-                const el = document.getElementById(`menu-sub-${idx}`);
-                el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }}
+              className="subcat-scroll-btn subcat-scroll-btn-start"
+              aria-label="向左捲動子分類"
+              onClick={() => scrollSubcatBy(-1)}
             >
-              {sub === FEATURED_KEY ? '優先推薦' : sub}
-              <span className="mono" style={{ opacity: 0.65 }}>
-                {groupedItems[sub].length}
-              </span>
+              <ChevronLeft size={16} strokeWidth={2} />
             </button>
-          ))}
+          )}
+          <nav
+            ref={subcatNavRef}
+            className={classNames('subcat-nav', {
+              'is-scrollable': canScrollLeft || canScrollRight,
+              'is-dragging': isDraggingSubcat,
+              'more-start': canScrollLeft,
+              'more-end': canScrollRight,
+            })}
+            aria-label="餐點子分類快速跳轉"
+            onPointerDown={handleSubcatPointerDown}
+            onPointerMove={handleSubcatPointerMove}
+            onPointerUp={handleSubcatPointerEnd}
+            onPointerCancel={handleSubcatPointerEnd}
+          >
+            {subKeys.map((sub, idx) => (
+              <a
+                key={sub}
+                href={`#menu-sub-${idx}`}
+                className="chip-btn"
+                draggable={false}
+                onClick={(e) => handleSubcatClick(e, idx)}
+              >
+                {sub === FEATURED_KEY ? '優先推薦' : sub}
+                <span className="mono" style={{ opacity: 0.65 }}>
+                  {groupedItems[sub].length}
+                </span>
+              </a>
+            ))}
+          </nav>
+          {canScrollRight && (
+            <button
+              type="button"
+              className="subcat-scroll-btn subcat-scroll-btn-end"
+              aria-label="向右捲動子分類"
+              onClick={() => scrollSubcatBy(1)}
+            >
+              <ChevronRight size={16} strokeWidth={2} />
+            </button>
+          )}
         </div>
       )}
 
       {/* Grouped items */}
       {subKeys.map((sub, sectionIdx) => (
-        <div
+        <section
           key={sub}
           id={`menu-sub-${sectionIdx}`}
-          className={classNames('mb-4', {
+          tabIndex={-1}
+          className={classNames('menu-sub-section mb-4', {
             'menu-sub-section-deferred': sectionIdx >= 2,
           })}
-          style={{ scrollMarginTop: '56px' }}
+          style={{ scrollMarginTop: '64px' }}
         >
           {(sub !== '其他' || subKeys.length > 1) && (
             <div className="caption mb-2 flex items-center gap-1">
@@ -323,7 +668,7 @@ export default function MenuItemGrid() {
               ),
             )}
           </div>
-        </div>
+        </section>
       ))}
 
       {/* Custom item input */}
