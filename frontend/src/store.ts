@@ -14,9 +14,16 @@ import { auth } from './firebase';
 import {
   LS_LAST_EMPLOYEE_KEY,
   LS_DRINK_PREF_KEY,
-  SWEETNESS_OPTIONS,
-  ICE_OPTIONS,
 } from './constants';
+import {
+  getActiveCuratedMenu,
+  getEffectiveItemPortions,
+  getEffectiveItemFlavors,
+  getEffectiveDrinkOptions,
+  calculateCuratedOptionsResult,
+  sanitizeSelectionForCuratedMenu,
+  validateCuratedOrderSubmission,
+} from './utils/curatedMenu';
 import {
   getTodayDateString,
   loadCatalogWithCache,
@@ -33,6 +40,10 @@ import {
   getFrequentOrdersApi,
   lockCategoryRestaurantApi,
   unlockCategoryApi,
+  updateLockCuratedMenuApi,
+  listCuratedMenuPresetsApi,
+  saveCuratedMenuPresetApi,
+  deleteCuratedMenuPresetApi,
   confirmRestaurantOrderApi,
   cancelRestaurantConfirmationApi,
   readFullMenuFromCollections,
@@ -57,6 +68,9 @@ import type {
   AdminData,
   AppTab,
   Confirmation,
+  CuratedCustomOptionGroup,
+  CuratedMenuConfig,
+  CuratedMenuPreset,
   Extra,
   FrequentOrderEntry,
   LockRecord,
@@ -96,7 +110,7 @@ export function getEffectiveUnitPrice(
   return { unitPrice: basePrice, originalPrice: basePrice };
 }
 
-// 單一真相來源：計算單筆訂單總價（單價 + 單選/複選加點 + X選Y免費折抵）× 數量
+// 單一真相來源：計算單筆訂單總價（單價 + 單選/複選加點 + 臨時特製選項 + X選Y免費折抵）× 數量
 export function calculateItemPricing(params: {
   item: MenuItem;
   selectedPortion: string;
@@ -105,12 +119,16 @@ export function calculateItemPricing(params: {
   quantity: number;
   restaurantExtras: Extra[];
   specialPrices?: SpecialPrice[];
+  curatedOptionGroups?: CuratedCustomOptionGroup[];
+  selectedCuratedOptions?: Record<string, string[]>;
 }): {
   unitPrice: number;
   originalPrice: number;
   specialLabel?: string;
   extrasTotal: number;
   extrasNames: string[];
+  curatedOptionsTotal: number;
+  curatedNoteSegments: string[];
   totalPrice: number;
 } {
   const {
@@ -121,6 +139,8 @@ export function calculateItemPricing(params: {
     quantity,
     restaurantExtras,
     specialPrices,
+    curatedOptionGroups,
+    selectedCuratedOptions,
   } = params;
 
   const { unitPrice, originalPrice, specialLabel } = getEffectiveUnitPrice(
@@ -174,13 +194,18 @@ export function calculateItemPricing(params: {
     });
   }
 
+  const { total: curatedOptionsTotal, noteSegments: curatedNoteSegments } =
+    calculateCuratedOptionsResult(curatedOptionGroups, selectedCuratedOptions);
+
   return {
     unitPrice,
     originalPrice,
     specialLabel,
     extrasTotal,
     extrasNames,
-    totalPrice: (unitPrice + extrasTotal) * quantity,
+    curatedOptionsTotal,
+    curatedNoteSegments,
+    totalPrice: (unitPrice + extrasTotal + curatedOptionsTotal) * quantity,
   };
 }
 
@@ -261,12 +286,14 @@ interface AppState {
   selectedFlavors: string[];
   selectedExtras: string[];
   selectedSingleExtras: Record<string, string>;
+  selectedCuratedOptions: Record<string, string[]>;
   sweetness: string;
   ice: string;
   note: string;
   useBalance: boolean;
   customItemName: string;
   customItemPrice: string;
+  curatedPresets: Record<string, CuratedMenuPreset[]>;
 
   // Admin state & Auth
   userRole: 'admin' | 'user';
@@ -293,6 +320,12 @@ interface AppState {
   toggleFlavor: (f: string) => void;
   toggleExtra: (id: string) => void;
   setSingleExtra: (group: string, id: string) => void;
+  toggleCuratedOption: (
+    groupId: string,
+    optionName: string,
+    type: 'single' | 'multi',
+    required?: boolean,
+  ) => void;
   setOption: (key: string, val: string | boolean) => void;
   setCustomItemName: (name: string) => void;
   setCustomItemPrice: (price: string) => void;
@@ -323,6 +356,26 @@ interface AppState {
   ) => Promise<{ ok: boolean; error?: string }>;
   unlockCategory: (
     category: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  updateCategoryCuratedMenu: (
+    category: string,
+    restaurantId: string,
+    curatedMenu: CuratedMenuConfig | null,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  fetchCuratedPresets: (restaurantId: string) => Promise<{
+    ok: boolean;
+    presets: CuratedMenuPreset[];
+    error?: string;
+  }>;
+  saveCuratedPreset: (params: {
+    id?: string;
+    restaurantId: string;
+    name: string;
+    config: CuratedMenuPreset['config'];
+  }) => Promise<{ ok: boolean; preset?: CuratedMenuPreset; error?: string }>;
+  deleteCuratedPreset: (
+    restaurantId: string,
+    presetId: string,
   ) => Promise<{ ok: boolean; error?: string }>;
 
   // Admin & Auth actions
@@ -539,12 +592,14 @@ export const useStore = create<AppState>((set, get) => {
     selectedFlavors: [],
     selectedExtras: [],
     selectedSingleExtras: {},
+    selectedCuratedOptions: {},
     sweetness: '正常',
     ice: '正常',
     note: '',
     useBalance: false,
     customItemName: '',
     customItemPrice: '',
+    curatedPresets: {},
 
     userRole: 'user',
     adminUser: null,
@@ -615,10 +670,11 @@ export const useStore = create<AppState>((set, get) => {
             },
             onLocks: (locks) => {
               if (get().date === targetDate) {
+                const state = get();
                 const updates: Partial<AppState> = { locks };
                 let autoLockedRestId = '';
-                if (isFirstLocksSnapshot && !get().selectedRestaurant) {
-                  const cat = get().selectedCategory || '正餐';
+                if (isFirstLocksSnapshot && !state.selectedRestaurant) {
+                  const cat = state.selectedCategory || '正餐';
                   const lockedId = locks[cat]?.restaurantId || '';
                   if (lockedId) {
                     updates.selectedRestaurant = lockedId;
@@ -626,6 +682,60 @@ export const useStore = create<AppState>((set, get) => {
                   }
                 }
                 isFirstLocksSnapshot = false;
+
+                // 若當前正在檢視/客製餐點且遠端更新了特製菜單，即時同步清理失效選項
+                const activeRestId =
+                  updates.selectedRestaurant || state.selectedRestaurant;
+                const activeCat = state.selectedCategory || '正餐';
+                if (state.selectedItem && activeRestId) {
+                  const curated = getActiveCuratedMenu(
+                    locks,
+                    activeCat,
+                    activeRestId,
+                  );
+                  const currentRest = state.menuPayload?.restaurants.find(
+                    (r) => r.id === activeRestId,
+                  );
+                  const restExtras =
+                    state.menuPayload?.extras.filter(
+                      (e) => e.restaurantId === activeRestId,
+                    ) || [];
+                  const sanitized = sanitizeSelectionForCuratedMenu({
+                    item: state.selectedItem,
+                    restaurant: currentRest,
+                    restaurantExtras: restExtras,
+                    curatedMenu: curated,
+                    selectedPortion: state.selectedPortion,
+                    selectedFlavors: state.selectedFlavors,
+                    selectedExtras: state.selectedExtras,
+                    selectedSingleExtras: state.selectedSingleExtras,
+                    sweetness: state.sweetness,
+                    ice: state.ice,
+                    note: state.note,
+                    selectedCuratedOptions: state.selectedCuratedOptions,
+                  });
+                  if (!sanitized.itemStillAllowed) {
+                    updates.selectedItem = null;
+                    updates.selectedPortion = '';
+                    updates.selectedFlavors = [];
+                    updates.selectedExtras = [];
+                    updates.selectedSingleExtras = {};
+                    updates.selectedCuratedOptions = {};
+                    updates.note = '';
+                  } else {
+                    updates.selectedPortion = sanitized.selectedPortion;
+                    updates.selectedFlavors = sanitized.selectedFlavors;
+                    updates.selectedExtras = sanitized.selectedExtras;
+                    updates.selectedSingleExtras =
+                      sanitized.selectedSingleExtras;
+                    updates.sweetness = sanitized.sweetness;
+                    updates.ice = sanitized.ice;
+                    updates.note = sanitized.note;
+                    updates.selectedCuratedOptions =
+                      sanitized.selectedCuratedOptions;
+                  }
+                }
+
                 set(updates);
                 const emp = get().selectedEmployee.trim();
                 if (autoLockedRestId && emp && get().employees.includes(emp)) {
@@ -714,6 +824,7 @@ export const useStore = create<AppState>((set, get) => {
         selectedCategory: cat,
         selectedRestaurant: lockedRestId,
         selectedItem: null,
+        selectedCuratedOptions: {},
         customItemName: '',
         customItemPrice: '',
         quantity: 1,
@@ -724,6 +835,7 @@ export const useStore = create<AppState>((set, get) => {
       set({
         selectedRestaurant: restId,
         selectedItem: null,
+        selectedCuratedOptions: {},
         customItemName: '',
         customItemPrice: '',
         quantity: 1,
@@ -736,27 +848,21 @@ export const useStore = create<AppState>((set, get) => {
     },
 
     setItem: (item) => {
-      let defaultFlavor: string[] = [];
-      if (item?.flavors) {
-        const fArr = item.flavors
-          .split(',')
-          .map((x) => x.trim())
-          .filter(Boolean);
-        if (fArr.length > 0) defaultFlavor = [fArr[0]];
-      }
-
       const state = get();
+      const activeCurated = getActiveCuratedMenu(
+        state.locks,
+        state.selectedCategory,
+        state.selectedRestaurant,
+      );
+      const effPortions = getEffectiveItemPortions(item, activeCurated);
+      const effFlavors = getEffectiveItemFlavors(item, activeCurated);
+      const defaultFlavor = effFlavors.length > 0 ? [effFlavors[0]] : [];
+
       const currentRest = state.menuPayload?.restaurants.find(
         (r) => r.id === state.selectedRestaurant,
       );
-      const restSweetOpts: readonly string[] =
-        currentRest?.sweetnessOptions && currentRest.sweetnessOptions.length > 0
-          ? currentRest.sweetnessOptions
-          : SWEETNESS_OPTIONS;
-      const restIceOpts: readonly string[] =
-        currentRest?.iceOptions && currentRest.iceOptions.length > 0
-          ? currentRest.iceOptions
-          : ICE_OPTIONS;
+      const { sweetness: restSweetOpts, ice: restIceOpts } =
+        getEffectiveDrinkOptions(currentRest, activeCurated);
 
       const savedPref = readDrinkPref(state.selectedEmployee);
       const defaultSweetness =
@@ -774,10 +880,11 @@ export const useStore = create<AppState>((set, get) => {
 
       set({
         selectedItem: item,
-        selectedPortion: item?.portions?.[0]?.name || '',
+        selectedPortion: effPortions[0]?.name || '',
         selectedFlavors: defaultFlavor,
         selectedExtras: [],
         selectedSingleExtras: {},
+        selectedCuratedOptions: {},
         quantity: 1,
         sweetness: defaultSweetness,
         ice: defaultIce,
@@ -800,6 +907,29 @@ export const useStore = create<AppState>((set, get) => {
       set((s) => ({
         selectedSingleExtras: { ...s.selectedSingleExtras, [group]: id },
       })),
+
+    toggleCuratedOption: (groupId, optionName, type, required) =>
+      set((s) => {
+        const prev = s.selectedCuratedOptions[groupId] || [];
+        let next: string[];
+        if (type === 'single') {
+          if (prev.includes(optionName)) {
+            next = required ? [optionName] : [];
+          } else {
+            next = [optionName];
+          }
+        } else {
+          next = prev.includes(optionName)
+            ? prev.filter((x) => x !== optionName)
+            : [...prev, optionName];
+        }
+        return {
+          selectedCuratedOptions: {
+            ...s.selectedCuratedOptions,
+            [groupId]: next,
+          },
+        };
+      }),
 
     setOption: (key, val) =>
       set((s) => {
@@ -824,34 +954,65 @@ export const useStore = create<AppState>((set, get) => {
       }
 
       const item = state.selectedItem;
+      const currentRest = state.menuPayload?.restaurants.find(
+        (r) => r.id === state.selectedRestaurant,
+      );
       const restaurantExtras =
         state.menuPayload?.extras.filter(
           (e) => e.restaurantId === state.selectedRestaurant,
         ) || [];
+      const activeCurated = getActiveCuratedMenu(
+        state.locks,
+        state.selectedCategory,
+        state.selectedRestaurant,
+      );
+      const isDrink = isDrinkItem(item, currentRest, state.selectedCategory);
 
-      const { unitPrice, originalPrice, extrasNames, totalPrice } =
-        calculateItemPricing({
-          item,
-          selectedPortion: state.selectedPortion,
-          selectedSingleExtras: state.selectedSingleExtras,
-          selectedExtras: state.selectedExtras,
-          quantity: state.quantity,
-          restaurantExtras,
-          specialPrices: state.menuPayload?.specialPrices,
-        });
+      const validation = validateCuratedOrderSubmission({
+        item,
+        restaurant: currentRest,
+        restaurantExtras,
+        curatedMenu: activeCurated,
+        isDrink,
+        selectedPortion: state.selectedPortion,
+        selectedFlavors: state.selectedFlavors,
+        selectedExtras: state.selectedExtras,
+        selectedSingleExtras: state.selectedSingleExtras,
+        sweetness: state.sweetness,
+        ice: state.ice,
+        selectedCuratedOptions: state.selectedCuratedOptions,
+      });
+      if (!validation.ok) {
+        return { ok: false, error: validation.error };
+      }
+
+      const {
+        unitPrice,
+        originalPrice,
+        extrasNames,
+        curatedNoteSegments,
+        totalPrice,
+      } = calculateItemPricing({
+        item,
+        selectedPortion: state.selectedPortion,
+        selectedSingleExtras: state.selectedSingleExtras,
+        selectedExtras: state.selectedExtras,
+        quantity: state.quantity,
+        restaurantExtras,
+        specialPrices: state.menuPayload?.specialPrices,
+        curatedOptionGroups: activeCurated?.customOptionGroups,
+        selectedCuratedOptions: state.selectedCuratedOptions,
+      });
 
       const noteArr: string[] = [];
       if (state.selectedPortion) noteArr.push(`(${state.selectedPortion})`);
       if (state.selectedFlavors.length > 0)
         noteArr.push(`[${state.selectedFlavors.join('/')}]`);
-      if (state.note) noteArr.push(state.note);
+      if (curatedNoteSegments.length > 0) noteArr.push(...curatedNoteSegments);
+      const allowFreeNote = !activeCurated || activeCurated.allowNote;
+      if (allowFreeNote && state.note.trim()) noteArr.push(state.note.trim());
       if (extrasNames.length > 0)
         noteArr.push(`加點:${extrasNames.join('、')}`);
-
-      const currentRest = state.menuPayload?.restaurants.find(
-        (r) => r.id === state.selectedRestaurant,
-      );
-      const isDrink = isDrinkItem(item, currentRest, state.selectedCategory);
 
       const payload: OrderPayload = {
         date: state.date,
@@ -898,6 +1059,7 @@ export const useStore = create<AppState>((set, get) => {
           selectedFlavors: [],
           selectedExtras: [],
           selectedSingleExtras: {},
+          selectedCuratedOptions: {},
           note: '',
           customItemName: '',
           customItemPrice: '',
@@ -1154,16 +1316,46 @@ export const useStore = create<AppState>((set, get) => {
         });
       }
 
-      set({
-        selectedItem: item,
+      const activeCurated = getActiveCuratedMenu(
+        state.locks,
+        state.selectedCategory,
+        state.selectedRestaurant,
+      );
+      const currentRest = state.menuPayload?.restaurants.find(
+        (r) => r.id === state.selectedRestaurant,
+      );
+      const allRestExtras =
+        state.menuPayload?.extras.filter(
+          (e) => e.restaurantId === state.selectedRestaurant,
+        ) || [];
+
+      const sanitized = sanitizeSelectionForCuratedMenu({
+        item,
+        restaurant: currentRest,
+        restaurantExtras: allRestExtras,
+        curatedMenu: activeCurated,
         selectedPortion: parsedPortion,
         selectedFlavors: parsedFlavors,
         selectedExtras: parsedExtras,
         selectedSingleExtras: parsedSingleExtras,
-        quantity: 1,
         sweetness: fo.sweetness || '正常',
         ice: fo.ice || '正常',
         note: remainingNotes.join('; '),
+        selectedCuratedOptions: {},
+      });
+      if (!sanitized.itemStillAllowed) return;
+
+      set({
+        selectedItem: item,
+        selectedPortion: sanitized.selectedPortion,
+        selectedFlavors: sanitized.selectedFlavors,
+        selectedExtras: sanitized.selectedExtras,
+        selectedSingleExtras: sanitized.selectedSingleExtras,
+        selectedCuratedOptions: sanitized.selectedCuratedOptions,
+        quantity: 1,
+        sweetness: sanitized.sweetness,
+        ice: sanitized.ice,
+        note: sanitized.note,
       });
     },
 
@@ -1188,11 +1380,99 @@ export const useStore = create<AppState>((set, get) => {
       set({ loading: true });
       try {
         await unlockCategoryApi(get().date, category);
-        set({ loading: false, selectedRestaurant: '' });
+        set({
+          loading: false,
+          selectedRestaurant: '',
+          selectedItem: null,
+          selectedCuratedOptions: {},
+        });
         return { ok: true };
       } catch (e: any) {
         set({ loading: false });
         return { ok: false, error: e.message };
+      }
+    },
+
+    updateCategoryCuratedMenu: async (category, restaurantId, curatedMenu) => {
+      set({ loading: true });
+      try {
+        await updateLockCuratedMenuApi(
+          get().date,
+          category,
+          restaurantId,
+          curatedMenu,
+          get().selectedEmployee,
+        );
+        set({ loading: false });
+        return { ok: true };
+      } catch (e: unknown) {
+        set({ loading: false });
+        return {
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
+    },
+
+    fetchCuratedPresets: async (restaurantId) => {
+      try {
+        const presets = await listCuratedMenuPresetsApi(restaurantId);
+        set((s) => ({
+          curatedPresets: { ...s.curatedPresets, [restaurantId]: presets },
+        }));
+        return { ok: true, presets };
+      } catch (e: unknown) {
+        return {
+          ok: false,
+          presets: [],
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
+    },
+
+    saveCuratedPreset: async (params) => {
+      try {
+        const saved = await saveCuratedMenuPresetApi({
+          ...params,
+          createdBy: get().selectedEmployee || '',
+        });
+        set((s) => {
+          const prev = s.curatedPresets[params.restaurantId] || [];
+          const next = [
+            saved,
+            ...prev.filter((p) => p.id !== saved.id),
+          ];
+          return {
+            curatedPresets: { ...s.curatedPresets, [params.restaurantId]: next },
+          };
+        });
+        return { ok: true, preset: saved };
+      } catch (e: unknown) {
+        return {
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
+    },
+
+    deleteCuratedPreset: async (restaurantId, presetId) => {
+      try {
+        await deleteCuratedMenuPresetApi(presetId);
+        set((s) => {
+          const prev = s.curatedPresets[restaurantId] || [];
+          return {
+            curatedPresets: {
+              ...s.curatedPresets,
+              [restaurantId]: prev.filter((p) => p.id !== presetId),
+            },
+          };
+        });
+        return { ok: true };
+      } catch (e: unknown) {
+        return {
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        };
       }
     },
 

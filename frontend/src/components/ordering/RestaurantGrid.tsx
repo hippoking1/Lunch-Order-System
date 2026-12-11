@@ -1,8 +1,9 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import classNames from 'classnames';
-import { Lock, Unlock, Store } from 'lucide-react';
+import { Lock, Unlock, Store, SlidersHorizontal } from 'lucide-react';
 import { useStore } from '../../store';
 import { useToast } from '../../hooks/useToast';
+import CuratedMenuEditorModal from './CuratedMenuEditorModal';
 
 export default function RestaurantGrid() {
   const menuPayload = useStore((s) => s.menuPayload);
@@ -16,6 +17,7 @@ export default function RestaurantGrid() {
   const unlockCategory = useStore((s) => s.unlockCategory);
   const addToast = useToast((s) => s.addToast);
   const newItemDisplayDays = useStore((s) => s.newItemDisplayDays);
+  const [curatedEditorOpen, setCuratedEditorOpen] = useState(false);
 
   const restaurants = useMemo(() => {
     if (!menuPayload || !selectedCategory) return [];
@@ -36,6 +38,18 @@ export default function RestaurantGrid() {
 
   const activeLock = locks[selectedCategory];
   const isCategoryLocked = !!activeLock;
+  const activeCuratedMenu = activeLock?.curatedMenu?.enabled
+    ? activeLock.curatedMenu
+    : null;
+
+  const handleOpenCuratedEditor = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!selectedEmployee.trim()) {
+      addToast('error', '請先在上方選擇訂餐人再設定特製菜單');
+      return;
+    }
+    setCuratedEditorOpen(true);
+  };
 
   const handleLock = (e: React.MouseEvent, restaurantId: string) => {
     e.stopPropagation();
@@ -71,9 +85,17 @@ export default function RestaurantGrid() {
           選擇餐廳
         </div>
         {isCategoryLocked && (
-          <div className="badge badge-error">
-            <span className="status-dot status-dot-error" />
-            此分類已鎖定
+          <div className="flex items-center gap-2 flex-wrap">
+            {activeCuratedMenu && (
+              <div className="badge badge-primary">
+                <SlidersHorizontal size={11} strokeWidth={1.75} />
+                特製菜單 · {activeCuratedMenu.allowedItemIds.length} 項
+              </div>
+            )}
+            <div className="badge badge-error">
+              <span className="status-dot status-dot-error" />
+              此分類已鎖定
+            </div>
           </div>
         )}
       </div>
@@ -131,16 +153,28 @@ export default function RestaurantGrid() {
 
               <div className="flex justify-end items-center mt-2" style={{ width: '100%' }}>
                 {isThisRestLocked ? (
-                  <div className="flex flex-col items-end gap-1">
-                    <button
-                      type="button"
-                      className="chip-btn"
-                      style={{ borderColor: 'var(--error)', color: 'var(--error)' }}
-                      onClick={handleUnlock}
-                    >
-                      <Unlock size={11} strokeWidth={1.5} />
-                      解鎖
-                    </button>
+                  <div className="flex flex-col items-end gap-1" style={{ width: '100%' }}>
+                    <div className="flex items-center justify-end gap-2 flex-wrap" style={{ width: '100%' }}>
+                      <button
+                        type="button"
+                        className={classNames('chip-btn', {
+                          'curated-rule-active': !!activeCuratedMenu,
+                        })}
+                        onClick={handleOpenCuratedEditor}
+                      >
+                        <SlidersHorizontal size={11} strokeWidth={1.75} />
+                        {activeCuratedMenu ? '編輯特製菜單' : '設定特製菜單'}
+                      </button>
+                      <button
+                        type="button"
+                        className="chip-btn"
+                        style={{ borderColor: 'var(--error)', color: 'var(--error)' }}
+                        onClick={handleUnlock}
+                      >
+                        <Unlock size={11} strokeWidth={1.5} />
+                        解鎖
+                      </button>
+                    </div>
                     {activeLock.lockedBy && (
                       <span className="label">鎖定者：{activeLock.lockedBy}</span>
                     )}
@@ -163,6 +197,15 @@ export default function RestaurantGrid() {
           );
         })}
       </div>
+
+      {isCategoryLocked && activeLock?.restaurantId && (
+        <CuratedMenuEditorModal
+          open={curatedEditorOpen}
+          onClose={() => setCuratedEditorOpen(false)}
+          category={selectedCategory}
+          restaurantId={activeLock.restaurantId}
+        />
+      )}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  deleteDoc,
   query,
   where,
   writeBatch,
@@ -26,6 +27,8 @@ import {
 } from '../utils/normalize';
 import type {
   Confirmation,
+  CuratedMenuConfig,
+  CuratedMenuPreset,
   Extra,
   FrequentOrderEntry,
   LockRecord,
@@ -38,6 +41,34 @@ import type {
   RestaurantTelephone,
   SpecialPrice,
 } from '../types';
+
+function stripUndefinedDeep<T>(val: T): T {
+  if (Array.isArray(val)) {
+    return val
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (val !== null && typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return val;
+}
+
+function normalizePresetError(err: unknown, fallback: string): Error {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'permission-denied') {
+    return new Error(
+      '尚未部署新版 Firestore 規則（curatedMenuPresets），請執行 firebase deploy --only firestore:rules 後再使用範本功能',
+    );
+  }
+  return err instanceof Error ? err : new Error(fallback);
+}
 
 const CHUNK_BYTE_LIMIT = 700_000;
 
@@ -703,6 +734,7 @@ export function subscribeDailyRealtime(
             restaurantId: data.restaurantId,
             lockedBy: data.lockedBy || '',
             lockedAt: data.lockedAt || '',
+            curatedMenu: (data.curatedMenu as CuratedMenuConfig | null) || null,
           };
         }
       });
@@ -756,6 +788,7 @@ export async function fetchDailyStateOnce(dateStr: string): Promise<{
         restaurantId: data.restaurantId,
         lockedBy: data.lockedBy || '',
         lockedAt: data.lockedAt || '',
+        curatedMenu: (data.curatedMenu as CuratedMenuConfig | null) || null,
       };
     }
   });
@@ -1137,6 +1170,135 @@ export async function unlockCategoryApi(
   batch.delete(doc(db, 'categoryLocks', detId));
   existing.docs.forEach((d) => batch.delete(d.ref));
   await batch.commit();
+}
+
+export async function updateLockCuratedMenuApi(
+  dateString: string,
+  category: string,
+  restaurantId: string,
+  curatedMenu: CuratedMenuConfig | null,
+  updatedBy: string,
+): Promise<void> {
+  const now = new Date().toISOString();
+  const detId = `${dateString}_${safeDocKey(category)}`;
+  const existing = await getDocs(
+    query(
+      collection(db, 'categoryLocks'),
+      where('date', '==', dateString),
+      where('category', '==', category),
+    ),
+  );
+
+  let lockedBy = updatedBy || '';
+  let lockedAt = now;
+  const detDoc =
+    existing.docs.find((d) => d.id === detId) || existing.docs[0] || null;
+  if (detDoc) {
+    const prev = detDoc.data();
+    if (prev.restaurantId === restaurantId) {
+      lockedBy = prev.lockedBy || lockedBy;
+      lockedAt = prev.lockedAt || lockedAt;
+    }
+  }
+
+  const nextCurated = curatedMenu
+    ? stripUndefinedDeep({
+        ...curatedMenu,
+        enabled: true,
+        updatedBy: updatedBy || curatedMenu.updatedBy || '',
+        updatedAt: now,
+      })
+    : null;
+
+  const batch = writeBatch(db);
+  existing.docs.forEach((d) => {
+    if (d.id !== detId) batch.delete(d.ref);
+  });
+  batch.set(doc(db, 'categoryLocks', detId), {
+    date: dateString,
+    category,
+    restaurantId,
+    lockedBy,
+    lockedAt,
+    curatedMenu: nextCurated,
+  });
+  await batch.commit();
+}
+
+export async function listCuratedMenuPresetsApi(
+  restaurantId: string,
+): Promise<CuratedMenuPreset[]> {
+  if (!restaurantId) return [];
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'curatedMenuPresets'),
+        where('restaurantId', '==', restaurantId),
+      ),
+    );
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          restaurantId: String(data.restaurantId || ''),
+          name: String(data.name || ''),
+          config: data.config as CuratedMenuPreset['config'],
+          createdBy: String(data.createdBy || ''),
+          createdAt: String(data.createdAt || ''),
+          updatedAt: String(data.updatedAt || ''),
+        } satisfies CuratedMenuPreset;
+      })
+      .filter((p) => p.name && p.config)
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  } catch (err) {
+    throw normalizePresetError(err, '讀取特製菜單範本失敗');
+  }
+}
+
+export async function saveCuratedMenuPresetApi(params: {
+  id?: string;
+  restaurantId: string;
+  name: string;
+  config: CuratedMenuPreset['config'];
+  createdBy: string;
+}): Promise<CuratedMenuPreset> {
+  const cleanName = params.name.trim();
+  if (!params.restaurantId || !cleanName) {
+    throw new Error('請輸入範本名稱');
+  }
+  const now = new Date().toISOString();
+  const docId =
+    params.id ||
+    `${safeDocKey(params.restaurantId)}_${safeDocKey(cleanName)}_${Date.now()}`;
+  const cleanConfig = stripUndefinedDeep({
+    ...params.config,
+    enabled: true,
+  });
+
+  try {
+    const payload = {
+      restaurantId: params.restaurantId,
+      name: cleanName,
+      config: cleanConfig,
+      createdBy: params.createdBy || '',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await setDoc(doc(db, 'curatedMenuPresets', docId), payload, { merge: true });
+    return { id: docId, ...payload };
+  } catch (err) {
+    throw normalizePresetError(err, '儲存特製菜單範本失敗');
+  }
+}
+
+export async function deleteCuratedMenuPresetApi(presetId: string): Promise<void> {
+  if (!presetId) return;
+  try {
+    await deleteDoc(doc(db, 'curatedMenuPresets', presetId));
+  } catch (err) {
+    throw normalizePresetError(err, '刪除特製菜單範本失敗');
+  }
 }
 
 export async function confirmRestaurantOrderApi(

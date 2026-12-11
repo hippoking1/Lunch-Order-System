@@ -93,4 +93,5 @@ export interface CategoryLockDoc {
   restaurantId: string;
   lockedBy: string;
   lockedAt: string;
+  curatedMenu?: Record<string, unknown> | null;
 }

@@ -32,7 +32,7 @@ jobs:
         run: cd frontend && npm ci
 
       - name: Run unit tests
-        run: node --test frontend/src/utils/__tests__/menuPortions.test.ts
+        run: node --test frontend/src/utils/__tests__/*.test.ts
 
       - name: Build frontend
         run: cd frontend && npm run build

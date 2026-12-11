@@ -8,8 +8,17 @@ import {
   UtensilsCrossed,
   ChevronLeft,
   ChevronRight,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useStore, isDrinkItem } from '../../store';
+import { useToast } from '../../hooks/useToast';
+import {
+  getActiveCuratedMenu,
+  filterCuratedMenuItems,
+  filterFrequentOrdersForCuratedMenu,
+  getDisplayPriceForCuratedItem,
+} from '../../utils/curatedMenu';
+import CuratedMenuEditorModal from './CuratedMenuEditorModal';
 import type { MenuItem, FrequentOrderEntry } from '../../types';
 
 export default function MenuItemGrid() {
@@ -26,8 +35,12 @@ export default function MenuItemGrid() {
   const frequentOrdersLoading = useStore((s) => s.frequentOrdersLoading);
   const applyFrequentOrder = useStore((s) => s.applyFrequentOrder);
   const newItemDisplayDays = useStore((s) => s.newItemDisplayDays);
+  const locks = useStore((s) => s.locks);
+  const selectedEmployee = useStore((s) => s.selectedEmployee);
+  const addToast = useToast((s) => s.addToast);
 
   const [search, setSearch] = useState('');
+  const [curatedEditorOpen, setCuratedEditorOpen] = useState(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
   const [isDraggingSubcat, setIsDraggingSubcat] = useState(false);
@@ -50,17 +63,36 @@ export default function MenuItemGrid() {
     [applyFrequentOrder],
   );
 
-  const menuItems = useMemo(() => {
+  const activeCuratedMenu = useMemo(
+    () => getActiveCuratedMenu(locks, selectedCategory, selectedRestaurant),
+    [locks, selectedCategory, selectedRestaurant],
+  );
+
+  const restaurantAllItems = useMemo(() => {
     if (!menuPayload || !selectedRestaurant) return [];
-    let items = menuPayload.items.filter(
-      (i) => i.restaurantId === selectedRestaurant,
-    );
-    if (search.trim()) {
-      const q = search.trim().toLowerCase();
-      items = items.filter((i) => i.name.toLowerCase().includes(q));
-    }
-    return items;
-  }, [menuPayload, selectedRestaurant, search]);
+    return menuPayload.items.filter((i) => i.restaurantId === selectedRestaurant);
+  }, [menuPayload, selectedRestaurant]);
+
+  const curatedBaseItems = useMemo(
+    () => filterCuratedMenuItems(restaurantAllItems, activeCuratedMenu),
+    [restaurantAllItems, activeCuratedMenu],
+  );
+
+  const menuItems = useMemo(() => {
+    if (!search.trim()) return curatedBaseItems;
+    const q = search.trim().toLowerCase();
+    return curatedBaseItems.filter((i) => i.name.toLowerCase().includes(q));
+  }, [curatedBaseItems, search]);
+
+  const visibleFrequentOrders = useMemo(
+    () =>
+      filterFrequentOrdersForCuratedMenu(
+        frequentOrders,
+        restaurantAllItems,
+        activeCuratedMenu,
+      ),
+    [frequentOrders, restaurantAllItems, activeCuratedMenu],
+  );
 
   const specialPrices = useMemo(() => {
     if (!menuPayload?.specialPrices) {
@@ -449,23 +481,41 @@ export default function MenuItemGrid() {
   if (!selectedRestaurant) return null;
 
   const renderPrice = (m: MenuItem) => {
-    const sp = specialPrices.get(`${m.restaurantId}-${m.id}`);
-    if (sp) {
+    const display = getDisplayPriceForCuratedItem(
+      m,
+      activeCuratedMenu,
+      menuPayload?.specialPrices,
+    );
+    if (display.originalPrice !== undefined && display.price < display.originalPrice) {
       return (
         <span className="option-price">
           <s className="text-muted" style={{ fontSize: 12 }}>
-            ${sp.originalPrice}
+            ${display.originalPrice}
           </s>{' '}
-          <span style={{ color: 'var(--error)' }}>${sp.specialPrice}</span>
-          {sp.label && (
+          <span style={{ color: 'var(--error)' }}>${display.price}</span>
+          {display.specialLabel && (
             <span className="badge badge-error" style={{ fontSize: 11, marginLeft: 4 }}>
-              {sp.label}
+              {display.specialLabel}
+            </span>
+          )}
+          {display.lockedPortionHint && (
+            <span className="label" style={{ marginLeft: 4 }}>
+              ({display.lockedPortionHint})
             </span>
           )}
         </span>
       );
     }
-    return <span className="option-price">${m.price}</span>;
+    return (
+      <span className="option-price">
+        ${display.price}
+        {display.lockedPortionHint && (
+          <span className="label" style={{ marginLeft: 4 }}>
+            ({display.lockedPortionHint})
+          </span>
+        )}
+      </span>
+    );
   };
 
   const renderBadges = (m: MenuItem) => {
@@ -495,8 +545,69 @@ export default function MenuItemGrid() {
         選擇餐點
       </div>
 
+      {/* Curated Menu Banner */}
+      {activeCuratedMenu && (
+        <div className="curated-banner mb-4">
+          <div className="flex justify-between items-start gap-2 flex-wrap">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="badge badge-primary">
+                  <SlidersHorizontal size={11} strokeWidth={1.75} />
+                  特製菜單模式
+                </span>
+                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {activeCuratedMenu.title || '今日特製菜單'}
+                </span>
+                <span className="label mono">
+                  精選 {curatedBaseItems.length} 項
+                </span>
+              </div>
+              {activeCuratedMenu.announcement && (
+                <p
+                  className="caption mt-1"
+                  style={{ color: 'var(--text-primary)', whiteSpace: 'pre-wrap' }}
+                >
+                  {activeCuratedMenu.announcement}
+                </p>
+              )}
+              <div className="flex items-center gap-2 flex-wrap mt-2">
+                {Array.isArray(activeCuratedMenu.allowedExtraIds) &&
+                  activeCuratedMenu.allowedExtraIds.length === 0 && (
+                    <span className="label">· 不開放加點</span>
+                  )}
+                {!activeCuratedMenu.allowCustomItem && (
+                  <span className="label">· 僅限表列品項</span>
+                )}
+                {!activeCuratedMenu.allowNote && (
+                  <span className="label">· 關閉自由備註</span>
+                )}
+                {activeCuratedMenu.updatedBy && (
+                  <span className="label">
+                    · 設定者：{activeCuratedMenu.updatedBy}
+                  </span>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="chip-btn"
+              onClick={() => {
+                if (!selectedEmployee.trim()) {
+                  addToast('error', '請先在上方選擇訂餐人再編輯特製菜單');
+                  return;
+                }
+                setCuratedEditorOpen(true);
+              }}
+            >
+              <SlidersHorizontal size={11} strokeWidth={1.75} />
+              編輯
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Frequent orders */}
-      {(frequentOrders.length > 0 || frequentOrdersLoading) && (
+      {(visibleFrequentOrders.length > 0 || frequentOrdersLoading) && (
         <div className="mb-4">
           <div className="caption mb-2 flex items-center gap-2">
             <Zap size={14} strokeWidth={1.5} style={{ color: 'var(--primary)' }} />
@@ -504,7 +615,7 @@ export default function MenuItemGrid() {
             {frequentOrdersLoading && <Loader2 size={12} className="animate-spin" />}
           </div>
           <div className="flex flex-col gap-2">
-            {frequentOrders.map((fo, idx) => {
+            {visibleFrequentOrders.map((fo, idx) => {
               const currentRest = menuPayload?.restaurants.find((r) => r.id === selectedRestaurant);
               const matchedItem = menuItems.find(
                 (i) => String(i.id) === String(fo.itemId) || i.name === fo.itemName,
@@ -671,40 +782,61 @@ export default function MenuItemGrid() {
         </section>
       ))}
 
-      {/* Custom item input */}
-      <hr className="divider" />
-      <div className="caption mb-2">自行輸入餐點</div>
-      <div className="flex gap-2 items-center flex-wrap">
-        <input
-          type="text"
-          placeholder="餐點名稱"
-          className="flex-1"
-          style={{ minWidth: '140px' }}
-          value={customItemName}
-          onChange={(e) => setCustomItemName(e.target.value)}
+      {subKeys.length === 0 && (
+        <div className="caption text-center text-muted" style={{ padding: '20px 0' }}>
+          {search.trim()
+            ? '找不到符合搜尋條件的餐點'
+            : '目前沒有可選擇的餐點'}
+        </div>
+      )}
+
+      {/* Custom item input (hidden when curated menu disables custom items) */}
+      {(!activeCuratedMenu || activeCuratedMenu.allowCustomItem) && (
+        <>
+          <hr className="divider" />
+          <div className="caption mb-2">自行輸入餐點</div>
+          <div className="flex gap-2 items-center flex-wrap">
+            <input
+              type="text"
+              placeholder="餐點名稱"
+              className="flex-1"
+              style={{ minWidth: '140px' }}
+              value={customItemName}
+              onChange={(e) => setCustomItemName(e.target.value)}
+            />
+            <input
+              type="number"
+              placeholder="單價"
+              style={{ width: '88px', flexShrink: 0 }}
+              value={customItemPrice}
+              onChange={(e) => setCustomItemPrice(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  handleCustomItem();
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              style={{ flexShrink: 0 }}
+              onClick={handleCustomItem}
+            >
+              選擇
+            </button>
+          </div>
+        </>
+      )}
+
+      {activeCuratedMenu && (
+        <CuratedMenuEditorModal
+          open={curatedEditorOpen}
+          onClose={() => setCuratedEditorOpen(false)}
+          category={selectedCategory}
+          restaurantId={selectedRestaurant}
         />
-        <input
-          type="number"
-          placeholder="單價"
-          style={{ width: '88px', flexShrink: 0 }}
-          value={customItemPrice}
-          onChange={(e) => setCustomItemPrice(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-              e.preventDefault();
-              handleCustomItem();
-            }
-          }}
-        />
-        <button
-          type="button"
-          className="btn btn-outline btn-sm"
-          style={{ flexShrink: 0 }}
-          onClick={handleCustomItem}
-        >
-          選擇
-        </button>
-      </div>
+      )}
     </div>
   );
 }

@@ -9,9 +9,13 @@ import {
 } from '../../store';
 import { useToast } from '../../hooks/useToast';
 import { useIsDesktop } from '../../hooks/useMediaQuery';
-import { SWEETNESS_OPTIONS, ICE_OPTIONS } from '../../constants';
-import { dedupePortions } from '../../utils/normalize';
-import type { Extra } from '../../types';
+import {
+  getActiveCuratedMenu,
+  getEffectiveItemPortions,
+  getEffectiveItemFlavors,
+  filterCuratedExtras,
+  getEffectiveDrinkOptions,
+} from '../../utils/curatedMenu';
 
 export default function ItemCustomizer() {
   const store = useStore();
@@ -20,31 +24,34 @@ export default function ItemCustomizer() {
   const sheetRef = useRef<HTMLDialogElement>(null);
   const sheetTitleId = useId();
 
+  const activeCuratedMenu = useMemo(
+    () =>
+      getActiveCuratedMenu(
+        store.locks,
+        store.selectedCategory,
+        store.selectedRestaurant,
+      ),
+    [store.locks, store.selectedCategory, store.selectedRestaurant],
+  );
+
   const portions = useMemo(
-    () => dedupePortions(store.selectedItem?.portions),
-    [store.selectedItem],
+    () => getEffectiveItemPortions(store.selectedItem, activeCuratedMenu),
+    [store.selectedItem, activeCuratedMenu],
+  );
+
+  const effectiveFlavors = useMemo(
+    () => getEffectiveItemFlavors(store.selectedItem, activeCuratedMenu),
+    [store.selectedItem, activeCuratedMenu],
   );
 
   const availableExtras = useMemo(() => {
     if (!store.menuPayload || !store.selectedRestaurant)
-      return { single: {} as Record<string, Extra[]>, multiple: [] as Extra[] };
+      return { single: {}, multiple: [] };
     const all = store.menuPayload.extras.filter(
       (e) => e.restaurantId === store.selectedRestaurant,
     );
-    const result: { single: Record<string, Extra[]>; multiple: Extra[] } = {
-      single: {},
-      multiple: [],
-    };
-    all.forEach((e) => {
-      if (e.type === 'single') {
-        if (!result.single[e.group]) result.single[e.group] = [];
-        result.single[e.group].push(e);
-      } else {
-        result.multiple.push(e);
-      }
-    });
-    return result;
-  }, [store.menuPayload, store.selectedRestaurant]);
+    return filterCuratedExtras(all, activeCuratedMenu);
+  }, [store.menuPayload, store.selectedRestaurant, activeCuratedMenu]);
 
   const freeExtrasCount = useMemo(() => {
     if (!store.selectedItem) return null;
@@ -59,6 +66,8 @@ export default function ItemCustomizer() {
         specialLabel: undefined,
         extrasTotal: 0,
         extrasNames: [],
+        curatedOptionsTotal: 0,
+        curatedNoteSegments: [],
         totalPrice: 0,
       };
     }
@@ -74,6 +83,8 @@ export default function ItemCustomizer() {
       quantity: store.quantity,
       restaurantExtras,
       specialPrices: store.menuPayload?.specialPrices,
+      curatedOptionGroups: activeCuratedMenu?.customOptionGroups,
+      selectedCuratedOptions: store.selectedCuratedOptions,
     });
   }, [
     store.selectedItem,
@@ -84,6 +95,8 @@ export default function ItemCustomizer() {
     store.quantity,
     store.menuPayload,
     store.selectedRestaurant,
+    activeCuratedMenu,
+    store.selectedCuratedOptions,
   ]);
 
   const currentRest = useMemo(() => {
@@ -92,15 +105,10 @@ export default function ItemCustomizer() {
     );
   }, [store.menuPayload, store.selectedRestaurant]);
 
-  const sweetnessOptions =
-    currentRest?.sweetnessOptions && currentRest.sweetnessOptions.length > 0
-      ? currentRest.sweetnessOptions
-      : SWEETNESS_OPTIONS;
-
-  const iceOptions =
-    currentRest?.iceOptions && currentRest.iceOptions.length > 0
-      ? currentRest.iceOptions
-      : ICE_OPTIONS;
+  const { sweetness: sweetnessOptions, ice: iceOptions } = useMemo(
+    () => getEffectiveDrinkOptions(currentRest, activeCuratedMenu),
+    [currentRest, activeCuratedMenu],
+  );
 
   const isDrink = isDrinkItem(
     store.selectedItem,
@@ -261,27 +269,23 @@ export default function ItemCustomizer() {
       )}
 
       {/* Flavors (single select) */}
-      {store.selectedItem.flavors && (
+      {effectiveFlavors.length > 0 && (
         <div>
           <div className="caption mb-2">口味</div>
           <div className="spec-pill-group">
-            {store.selectedItem.flavors
-              .split(',')
-              .map((f: string) => f.trim())
-              .filter(Boolean)
-              .map((fn: string) => (
-                <button
-                  type="button"
-                  key={fn}
-                  aria-pressed={store.selectedFlavors.includes(fn)}
-                  className={classNames('spec-pill', {
-                    selected: store.selectedFlavors.includes(fn),
-                  })}
-                  onClick={() => store.toggleFlavor(fn)}
-                >
-                  {fn}
-                </button>
-              ))}
+            {effectiveFlavors.map((fn) => (
+              <button
+                type="button"
+                key={fn}
+                aria-pressed={store.selectedFlavors.includes(fn)}
+                className={classNames('spec-pill', {
+                  selected: store.selectedFlavors.includes(fn),
+                })}
+                onClick={() => store.toggleFlavor(fn)}
+              >
+                {fn}
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -433,28 +437,85 @@ export default function ItemCustomizer() {
         </div>
       )}
 
-      {/* Note */}
-      <div>
-        <label className="caption mb-1" style={{ display: 'block' }}>
-          備註
-        </label>
-        <input
-          type="text"
-          placeholder="例如：不要香菜"
-          value={store.note}
-          onChange={(e) => store.setOption('note', e.target.value)}
-          onKeyDown={(e) => {
-            if (
-              e.key === 'Enter' &&
-              !e.nativeEvent.isComposing &&
-              e.keyCode !== 229
-            ) {
-              e.preventDefault();
-              void handleSubmit();
-            }
-          }}
-        />
-      </div>
+      {/* Curated Menu Custom Temporary Option Groups */}
+      {activeCuratedMenu?.customOptionGroups &&
+        activeCuratedMenu.customOptionGroups.length > 0 &&
+        activeCuratedMenu.customOptionGroups.map((group) => {
+          const picked = store.selectedCuratedOptions[group.id] || [];
+          return (
+            <div key={group.id}>
+              <div className="caption mb-2 flex items-center gap-2">
+                <span>
+                  {group.name}（{group.type === 'single' ? '單選' : '可複選'}）
+                </span>
+                {group.required && (
+                  <span className="badge badge-error" style={{ fontSize: 11 }}>
+                    必選
+                  </span>
+                )}
+              </div>
+              <div className="spec-pill-group">
+                {group.options.map((opt) => {
+                  const isSelected = picked.includes(opt.name);
+                  return (
+                    <button
+                      type="button"
+                      key={opt.name}
+                      aria-pressed={isSelected}
+                      className={classNames('spec-pill', {
+                        selected: isSelected,
+                      })}
+                      onClick={() =>
+                        store.toggleCuratedOption(
+                          group.id,
+                          opt.name,
+                          group.type,
+                          group.required,
+                        )
+                      }
+                    >
+                      {isSelected && (
+                        <Check
+                          size={13}
+                          strokeWidth={2.5}
+                          aria-hidden="true"
+                          style={{ marginRight: 2 }}
+                        />
+                      )}
+                      {opt.name}
+                      {opt.price && opt.price > 0 ? ` +$${opt.price}` : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+
+      {/* Note (hidden when curated menu disables free-form note) */}
+      {(!activeCuratedMenu || activeCuratedMenu.allowNote) && (
+        <div>
+          <label className="caption mb-1" style={{ display: 'block' }}>
+            備註
+          </label>
+          <input
+            type="text"
+            placeholder="例如：不要香菜"
+            value={store.note}
+            onChange={(e) => store.setOption('note', e.target.value)}
+            onKeyDown={(e) => {
+              if (
+                e.key === 'Enter' &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229
+              ) {
+                e.preventDefault();
+                void handleSubmit();
+              }
+            }}
+          />
+        </div>
+      )}
 
       {/* Balance insufficient warning (only when balance feature is enabled & checked) */}
       {isBalanceShort && (

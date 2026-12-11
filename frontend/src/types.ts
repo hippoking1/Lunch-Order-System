@@ -89,10 +89,66 @@ export interface Confirmation {
   confirmedAt: string;
 }
 
+export interface CuratedItemRule {
+  /** undefined 表示沿用原品項全部份量 */
+  allowedPortions?: string[];
+  /** undefined 表示沿用原品項全部口味 */
+  allowedFlavors?: string[];
+}
+
+export interface CuratedCustomOption {
+  name: string;
+  price?: number;
+}
+
+export interface CuratedCustomOptionGroup {
+  id: string;
+  name: string;
+  type: 'single' | 'multi';
+  required?: boolean;
+  options: CuratedCustomOption[];
+}
+
+export interface CuratedMenuConfig {
+  enabled: boolean;
+  title?: string;
+  announcement?: string;
+  /** 開放的 MenuItem.id 清單（啟用時至少 1 項） */
+  allowedItemIds: string[];
+  /** 個別品項的份量／口味限縮規則（key = MenuItem.id） */
+  itemRules?: Record<string, CuratedItemRule>;
+  /** undefined = 全部開放；string[] = 僅開放指定 Extra.id（[] 代表全部關閉） */
+  allowedExtraIds?: string[];
+  /** undefined = 全部開放；string[] = 僅開放指定甜度 */
+  allowedSweetness?: string[];
+  /** undefined = 全部開放；string[] = 僅開放指定冰塊 */
+  allowedIce?: string[];
+  /** 是否允許自行輸入餐點（預設 false） */
+  allowCustomItem: boolean;
+  /** 是否允許填寫自由備註（預設 true） */
+  allowNote: boolean;
+  /** 臨時新增的特製選項／備註快選群組 */
+  customOptionGroups?: CuratedCustomOptionGroup[];
+  updatedBy?: string;
+  updatedAt?: string;
+  presetName?: string;
+}
+
 export interface LockRecord {
   restaurantId: string;
   lockedBy: string;
   lockedAt: string;
+  curatedMenu?: CuratedMenuConfig | null;
+}
+
+export interface CuratedMenuPreset {
+  id: string;
+  restaurantId: string;
+  name: string;
+  config: Omit<CuratedMenuConfig, 'updatedBy' | 'updatedAt' | 'presetName'>;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 // ── 初始資料 ──
