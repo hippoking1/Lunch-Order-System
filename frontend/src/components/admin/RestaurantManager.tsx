@@ -14,12 +14,18 @@ import {
   Sparkles,
   ArrowLeft,
   ArrowRight,
+  ExternalLink,
 } from 'lucide-react';
 import { useStore } from '../../store';
 import { useToast } from '../../hooks/useToast';
 import { SWEETNESS_OPTIONS, ICE_OPTIONS } from '../../constants';
-import type { Category, Restaurant } from '../../types';
+import type { Category, Restaurant, RestaurantOrderingMode } from '../../types';
 import Modal from '../common/Modal';
+
+function isSafeHttpUrl(url?: string): boolean {
+  if (!url) return false;
+  return /^https?:\/\/\S+/i.test(url.trim());
+}
 
 interface Props {
   onNavigateToImport: (restaurantId: string) => void;
@@ -53,20 +59,32 @@ export default function RestaurantManager({
     name: string;
     category: Category;
     telephone: string;
+    menuUrl: string;
+    menuNote: string;
+    orderingMode: RestaurantOrderingMode;
   }>({
     name: '',
     category: '正餐',
     telephone: '',
+    menuUrl: '',
+    menuNote: '',
+    orderingMode: 'standard',
   });
 
   const [editForm, setEditForm] = useState<{
     name: string;
     category: Category;
     telephone: string;
+    menuUrl: string;
+    menuNote: string;
+    orderingMode: RestaurantOrderingMode;
   }>({
     name: '',
     category: '正餐',
     telephone: '',
+    menuUrl: '',
+    menuNote: '',
+    orderingMode: 'standard',
   });
 
   // Success guide modal after adding
@@ -191,10 +209,17 @@ export default function RestaurantManager({
 
   const handleAddRestaurant = async () => {
     if (!newRest.name.trim()) return;
+    if (newRest.menuUrl.trim() && !isSafeHttpUrl(newRest.menuUrl)) {
+      addToast('error', '外部菜單網址須以 http:// 或 https:// 開頭');
+      return;
+    }
     const res = await adminAddRestaurant({
       name: newRest.name.trim(),
       category: newRest.category,
       telephone: newRest.telephone.trim(),
+      menuUrl: newRest.menuUrl.trim(),
+      menuNote: newRest.menuNote.trim(),
+      orderingMode: newRest.orderingMode,
     });
 
     if (res.ok) {
@@ -204,7 +229,14 @@ export default function RestaurantManager({
         id: res.restaurantId || '',
         name: newRest.name.trim(),
       });
-      setNewRest({ name: '', category: '正餐', telephone: '' });
+      setNewRest({
+        name: '',
+        category: '正餐',
+        telephone: '',
+        menuUrl: '',
+        menuNote: '',
+        orderingMode: 'standard',
+      });
     } else {
       addToast('error', res.error || '新增失敗');
     }
@@ -216,16 +248,26 @@ export default function RestaurantManager({
       name: r.name,
       category: r.category || '正餐',
       telephone: r.telephone || '',
+      menuUrl: r.menuUrl || '',
+      menuNote: r.menuNote || '',
+      orderingMode: r.orderingMode === 'custom_only' ? 'custom_only' : 'standard',
     });
   };
 
   const handleSaveEdit = async (restaurantId: string) => {
     if (!editForm.name.trim()) return;
+    if (editForm.menuUrl.trim() && !isSafeHttpUrl(editForm.menuUrl)) {
+      addToast('error', '外部菜單網址須以 http:// 或 https:// 開頭');
+      return;
+    }
     const res = await adminUpdateRestaurant({
       restaurantId,
       name: editForm.name.trim(),
       category: editForm.category,
       telephone: editForm.telephone.trim(),
+      menuUrl: editForm.menuUrl.trim(),
+      menuNote: editForm.menuNote.trim(),
+      orderingMode: editForm.orderingMode,
     });
 
     if (res.ok) {
@@ -398,6 +440,48 @@ export default function RestaurantManager({
             </div>
           </div>
 
+          <div className="flex flex-wrap gap-3 mt-3">
+            <div style={{ flex: 2, minWidth: 200 }}>
+              <label className="caption mb-1 block" style={{ color: 'var(--text-secondary)' }}>
+                外部最新菜單連結 (選填，適合高頻換菜/官網菜單)
+              </label>
+              <input
+                placeholder="https://...（官網、FB、LINE 或外送平台網址）"
+                value={newRest.menuUrl}
+                onChange={(e) => setNewRest({ ...newRest, menuUrl: e.target.value })}
+              />
+            </div>
+
+            <div style={{ flex: 1.5, minWidth: 180 }}>
+              <label className="caption mb-1 block" style={{ color: 'var(--text-secondary)' }}>
+                點餐模式
+              </label>
+              <select
+                value={newRest.orderingMode}
+                onChange={(e) =>
+                  setNewRest({
+                    ...newRest,
+                    orderingMode: e.target.value as RestaurantOrderingMode,
+                  })
+                }
+              >
+                <option value="standard">標準菜單模式</option>
+                <option value="custom_only">高頻變動／外部菜單輕量模式（置頂自填＋今日跟單）</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="mt-3">
+            <label className="caption mb-1 block" style={{ color: 'var(--text-secondary)' }}>
+              前台點餐公告 / 說明 (選填)
+            </label>
+            <input
+              placeholder="例如：每日換菜，請先點上方連結確認今日主菜後自填或跟單"
+              value={newRest.menuNote}
+              onChange={(e) => setNewRest({ ...newRest, menuNote: e.target.value })}
+            />
+          </div>
+
           <div className="flex justify-end gap-3 mt-4">
             <button
               className="btn btn-ghost"
@@ -499,6 +583,28 @@ export default function RestaurantManager({
                       style={{ flex: 1.5 }}
                     />
                   </div>
+                  <input
+                    value={editForm.menuUrl}
+                    placeholder="外部最新菜單連結 (https://...)"
+                    onChange={(e) => setEditForm({ ...editForm, menuUrl: e.target.value })}
+                  />
+                  <input
+                    value={editForm.menuNote}
+                    placeholder="前台點餐公告 / 更新說明（選填）"
+                    onChange={(e) => setEditForm({ ...editForm, menuNote: e.target.value })}
+                  />
+                  <select
+                    value={editForm.orderingMode}
+                    onChange={(e) =>
+                      setEditForm({
+                        ...editForm,
+                        orderingMode: e.target.value as RestaurantOrderingMode,
+                      })
+                    }
+                  >
+                    <option value="standard">標準菜單模式</option>
+                    <option value="custom_only">高頻變動／外部菜單輕量模式（置頂自填＋跟單）</option>
+                  </select>
                   <div className="flex justify-end gap-2 mt-2">
                     <button className="btn btn-ghost btn-sm" onClick={() => setEditingId(null)}>
                       取消
@@ -565,14 +671,35 @@ export default function RestaurantManager({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 text-sm mb-4" style={{ color: 'var(--text-secondary)' }}>
+                <div className="flex items-center gap-3 text-sm mb-2 flex-wrap" style={{ color: 'var(--text-secondary)' }}>
                   <span className="flex items-center gap-1">
                     <Phone size={13} style={{ opacity: 0.7 }} />
                     {(r as any).telephone || '未設定電話'}
                   </span>
                   <span>•</span>
                   <span>{count} 項餐點</span>
+                  {r.orderingMode === 'custom_only' && (
+                    <span className="badge badge-warning" style={{ fontSize: 10 }}>
+                      輕量自填模式
+                    </span>
+                  )}
+                  {isSafeHttpUrl(r.menuUrl) && (
+                    <a
+                      href={r.menuUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1"
+                      style={{ color: 'var(--primary)', fontSize: 12 }}
+                    >
+                      <ExternalLink size={12} /> 外部菜單
+                    </a>
+                  )}
                 </div>
+                {r.menuNote && (
+                  <p className="label mb-3 truncate" title={r.menuNote}>
+                    {r.menuNote}
+                  </p>
+                )}
               </div>
 
               {/* Action Buttons */}

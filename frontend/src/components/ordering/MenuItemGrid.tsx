@@ -9,6 +9,8 @@ import {
   ChevronLeft,
   ChevronRight,
   SlidersHorizontal,
+  ExternalLink,
+  Users,
 } from 'lucide-react';
 import { useStore, isDrinkItem } from '../../store';
 import { useToast } from '../../hooks/useToast';
@@ -36,6 +38,7 @@ export default function MenuItemGrid() {
   const applyFrequentOrder = useStore((s) => s.applyFrequentOrder);
   const newItemDisplayDays = useStore((s) => s.newItemDisplayDays);
   const locks = useStore((s) => s.locks);
+  const summary = useStore((s) => s.summary);
   const selectedEmployee = useStore((s) => s.selectedEmployee);
   const addToast = useToast((s) => s.addToast);
 
@@ -63,6 +66,17 @@ export default function MenuItemGrid() {
     [applyFrequentOrder],
   );
 
+  const currentRestaurant = useMemo(
+    () =>
+      menuPayload?.restaurants.find((r) => r.id === selectedRestaurant) || null,
+    [menuPayload, selectedRestaurant],
+  );
+
+  const safeMenuUrl = useMemo(() => {
+    const raw = (currentRestaurant?.menuUrl || '').trim();
+    return /^https?:\/\/\S+/i.test(raw) ? raw : '';
+  }, [currentRestaurant]);
+
   const activeCuratedMenu = useMemo(
     () => getActiveCuratedMenu(locks, selectedCategory, selectedRestaurant),
     [locks, selectedCategory, selectedRestaurant],
@@ -72,6 +86,99 @@ export default function MenuItemGrid() {
     if (!menuPayload || !selectedRestaurant) return [];
     return menuPayload.items.filter((i) => i.restaurantId === selectedRestaurant);
   }, [menuPayload, selectedRestaurant]);
+
+  const isCustomOnlyMode =
+    currentRestaurant?.orderingMode === 'custom_only' ||
+    (!activeCuratedMenu && restaurantAllItems.length === 0);
+
+  // 今日同事於此餐廳已點品項（供高頻變動／輕量模式一鍵跟單，零額外 Firestore 讀取）
+  const todayPeerOrders = useMemo(() => {
+    if (!selectedRestaurant) return [];
+    const map = new Map<
+      string,
+      {
+        itemName: string;
+        unitPrice: number;
+        note: string;
+        sweetness: string;
+        ice: string;
+        count: number;
+        totalQty: number;
+      }
+    >();
+    summary.forEach((o) => {
+      if (o.restaurantId !== selectedRestaurant) return;
+      const name = (o.item || '').trim();
+      if (!name) return;
+      const key = `${name}|${o.unitPrice}|${(o.note || '').trim()}|${o.sweetness || ''}|${o.ice || ''}`;
+      const prev = map.get(key);
+      if (prev) {
+        prev.count += 1;
+        prev.totalQty += o.quantity || 1;
+      } else {
+        map.set(key, {
+          itemName: name,
+          unitPrice: Number(o.unitPrice || 0),
+          note: (o.note || '').trim(),
+          sweetness: o.sweetness || '',
+          ice: o.ice || '',
+          count: 1,
+          totalQty: o.quantity || 1,
+        });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => b.totalQty - a.totalQty);
+  }, [summary, selectedRestaurant]);
+
+  const handleFollowPeerOrder = (peer: (typeof todayPeerOrders)[number]) => {
+    const matched = restaurantAllItems.find((i) => i.name === peer.itemName);
+    if (matched) {
+      if (
+        activeCuratedMenu &&
+        !activeCuratedMenu.allowedItemIds.map(String).includes(String(matched.id))
+      ) {
+        addToast('error', '此品項不在今日特製菜單開放範圍內');
+        return;
+      }
+      applyFrequentOrder({
+        itemId: matched.id,
+        itemName: matched.name,
+        unitPrice: peer.unitPrice,
+        note: peer.note,
+        sweetness: peer.sweetness,
+        ice: peer.ice,
+        count: peer.totalQty,
+      });
+      return;
+    }
+    if (activeCuratedMenu && !activeCuratedMenu.allowCustomItem) {
+      addToast('error', '特製菜單模式未開放自行輸入餐點');
+      return;
+    }
+    setItem({
+      id: 'custom_peer_' + Date.now(),
+      name: peer.itemName,
+      price: peer.unitPrice,
+      restaurantId: selectedRestaurant,
+      isCustom: true,
+      customName: peer.itemName,
+      customPrice: peer.unitPrice,
+      category: currentRestaurant?.category || selectedCategory || '正餐',
+      image: '',
+      subCategory: '',
+      flavors: '',
+      portions: [],
+    });
+    if (peer.note && (!activeCuratedMenu || activeCuratedMenu.allowNote)) {
+      useStore.getState().setOption('note', peer.note);
+    }
+    if (peer.sweetness) {
+      useStore.getState().setOption('sweetness', peer.sweetness);
+    }
+    if (peer.ice) {
+      useStore.getState().setOption('ice', peer.ice);
+    }
+  };
 
   const curatedBaseItems = useMemo(
     () => filterCuratedMenuItems(restaurantAllItems, activeCuratedMenu),
@@ -545,6 +652,44 @@ export default function MenuItemGrid() {
         選擇餐點
       </div>
 
+      {/* External Reference Menu Banner (menuUrl / menuNote) */}
+      {(safeMenuUrl || currentRestaurant?.menuNote) && (
+        <div
+          className="mb-4"
+          style={{
+            padding: '10px 14px',
+            borderRadius: 'var(--radius-md)',
+            background: 'var(--surface)',
+            border: '1px solid var(--glass-border-hover)',
+          }}
+        >
+          <div className="flex justify-between items-center gap-2 flex-wrap">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="caption font-semibold" style={{ color: 'var(--text-primary)' }}>
+                {isCustomOnlyMode ? '高頻變動／外部菜單模式' : '店家最新菜單參考'}
+              </div>
+              {currentRestaurant?.menuNote && (
+                <div className="label mt-1" style={{ whiteSpace: 'pre-wrap' }}>
+                  {currentRestaurant.menuNote}
+                </div>
+              )}
+            </div>
+            {safeMenuUrl && (
+              <a
+                href={safeMenuUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-outline btn-sm"
+                style={{ flexShrink: 0, textDecoration: 'none' }}
+              >
+                <ExternalLink size={14} strokeWidth={1.75} />
+                查看最新菜單
+              </a>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Curated Menu Banner */}
       {activeCuratedMenu && (
         <div className="curated-banner mb-4">
@@ -606,6 +751,91 @@ export default function MenuItemGrid() {
         </div>
       )}
 
+      {/* Lightweight Custom-Only Mode: Hoisted Peer Order-Along + Quick Custom Entry */}
+      {isCustomOnlyMode && (!activeCuratedMenu || activeCuratedMenu.allowCustomItem) && (
+        <div className="mb-4 flex flex-col gap-3">
+          {todayPeerOrders.length > 0 && (
+            <div>
+              <div className="caption mb-2 flex items-center gap-2">
+                <Users size={14} strokeWidth={1.5} style={{ color: 'var(--primary)' }} />
+                今日同事已點（點擊 +1 快速跟單）
+              </div>
+              <div className="flex flex-col gap-2">
+                {todayPeerOrders.map((peer, idx) => {
+                  const detail = [peer.sweetness, peer.ice, peer.note]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return (
+                    <div
+                      key={`${peer.itemName}-${peer.unitPrice}-${idx}`}
+                      className="quick-order-card"
+                      onClick={() => handleFollowPeerOrder(peer)}
+                    >
+                      <div className="flex-1" style={{ minWidth: 0 }}>
+                        <div className="option-name truncate">{peer.itemName}</div>
+                        {detail && (
+                          <div className="label truncate" style={{ marginTop: 2 }}>
+                            {detail}
+                          </div>
+                        )}
+                      </div>
+                      <div className="text-right" style={{ flexShrink: 0 }}>
+                        <span className="option-price mono">${peer.unitPrice}</span>
+                        <div className="label mono">今日 {peer.totalQty} 份</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div
+            style={{
+              padding: '12px 14px',
+              borderRadius: 'var(--radius-md)',
+              background: 'var(--surface)',
+              border: '1px solid var(--primary-muted)',
+            }}
+          >
+            <div className="caption mb-2 font-semibold" style={{ color: 'var(--text-primary)' }}>
+              自行輸入今日餐點
+            </div>
+            <div className="flex gap-2 items-center flex-wrap">
+              <input
+                type="text"
+                placeholder="輸入餐點名稱（例：今日特餐椒麻雞腿飯）"
+                className="flex-1"
+                style={{ minWidth: '160px' }}
+                value={customItemName}
+                onChange={(e) => setCustomItemName(e.target.value)}
+              />
+              <input
+                type="number"
+                placeholder="單價"
+                style={{ width: '88px', flexShrink: 0 }}
+                value={customItemPrice}
+                onChange={(e) => setCustomItemPrice(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    e.preventDefault();
+                    handleCustomItem();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ flexShrink: 0 }}
+                onClick={handleCustomItem}
+              >
+                選擇客製
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Frequent orders */}
       {(visibleFrequentOrders.length > 0 || frequentOrdersLoading) && (
         <div className="mb-4">
@@ -649,16 +879,18 @@ export default function MenuItemGrid() {
         </div>
       )}
 
-      {/* Search bar */}
-      <div className="search-bar mb-3">
-        <Search size={16} strokeWidth={1.5} className="search-icon" />
-        <input
-          type="text"
-          placeholder="搜尋餐點"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      </div>
+      {/* Search bar (hide when custom-only mode has no fixed items) */}
+      {(!isCustomOnlyMode || curatedBaseItems.length > 0) && (
+        <div className="search-bar mb-3">
+          <Search size={16} strokeWidth={1.5} className="search-icon" />
+          <input
+            type="text"
+            placeholder="搜尋餐點"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+      )}
 
       {/* Sticky Subcategory Quick-Jump Chips (shown when >= 3 groups) */}
       {showSubcatNav && (
@@ -782,7 +1014,7 @@ export default function MenuItemGrid() {
         </section>
       ))}
 
-      {subKeys.length === 0 && (
+      {subKeys.length === 0 && !isCustomOnlyMode && (
         <div className="caption text-center text-muted" style={{ padding: '20px 0' }}>
           {search.trim()
             ? '找不到符合搜尋條件的餐點'
@@ -790,8 +1022,8 @@ export default function MenuItemGrid() {
         </div>
       )}
 
-      {/* Custom item input (hidden when curated menu disables custom items) */}
-      {(!activeCuratedMenu || activeCuratedMenu.allowCustomItem) && (
+      {/* Custom item input (hidden when hoisted in custom-only mode or disabled by curated menu) */}
+      {!isCustomOnlyMode && (!activeCuratedMenu || activeCuratedMenu.allowCustomItem) && (
         <>
           <hr className="divider" />
           <div className="caption mb-2">自行輸入餐點</div>

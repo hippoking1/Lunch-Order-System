@@ -1,6 +1,25 @@
 // ── 餐廳 ──
 export type Category = '正餐' | '飲料' | '甜點';
 
+export interface OptionGroupConfig {
+  /** 僅在這些 SubCategory 餐點顯示；空陣列或未設表示全餐廳通用 */
+  applicableSubCategories?: string[];
+  /** 條件依賴：僅當指定單選群組已選取非空選項時才顯示 */
+  dependsOnGroup?: string;
+  /** 進一步限定依賴群組的特定選項名稱才顯示（選填） */
+  dependsOnValues?: string[];
+  /** 是否必選（僅於群組顯示時生效） */
+  required?: boolean;
+  /** 複選上限（僅對複選群組生效） */
+  maxSelect?: number;
+  /** 免費折抵項數（例如配菜 5 選 3 免費） */
+  freeSelectCount?: number;
+  /** 顯示排序權重（數字越小越靠前） */
+  sortOrder?: number;
+}
+
+export type RestaurantOrderingMode = 'standard' | 'custom_only';
+
 export interface Restaurant {
   id: string;
   name: string;
@@ -9,6 +28,10 @@ export interface Restaurant {
   isActive?: boolean;
   sweetnessOptions?: string[] | null;
   iceOptions?: string[] | null;
+  optionGroupConfigs?: Record<string, OptionGroupConfig> | null;
+  menuUrl?: string;
+  menuNote?: string;
+  orderingMode?: RestaurantOrderingMode;
   createdAt?: string;
 }
 
@@ -252,6 +275,29 @@ export interface ParsedMenuItem {
   limitedType?: string;
   saleLabel?: string;
   fieldDiffs?: FieldDiff[];
+}
+
+export interface ParsedExtraItem {
+  id?: string;
+  restaurantId: string;
+  name: string;
+  price: number;
+  group: string;
+  type: 'single' | 'extra';
+  changeType: 'add' | 'update' | 'remove' | 'unchanged';
+  oldPrice?: number;
+  oldGroup?: string;
+  oldType?: 'single' | 'extra';
+  matchedExtraId?: string;
+  fieldDiffs?: FieldDiff[];
+}
+
+export interface ParsedFullMenuBundle {
+  items: ParsedMenuItem[];
+  extras: ParsedExtraItem[];
+  optionGroupConfigs: Record<string, OptionGroupConfig>;
+  hasExtrasSection: boolean;
+  hasOptionGroupsSection: boolean;
 }
 
 // ── 常用點餐記錄 (from server) ──

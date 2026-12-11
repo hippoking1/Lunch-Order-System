@@ -20,10 +20,17 @@ import {
   getEffectiveItemPortions,
   getEffectiveItemFlavors,
   getEffectiveDrinkOptions,
+  filterCuratedExtras,
   calculateCuratedOptionsResult,
   sanitizeSelectionForCuratedMenu,
   validateCuratedOrderSubmission,
 } from './utils/curatedMenu';
+import {
+  resolveVisibleOptionGroups,
+  pruneHiddenOptionSelections,
+  validateVisibleOptionGroups,
+  calculateMultipleExtrasCost,
+} from './utils/optionGroups';
 import {
   getTodayDateString,
   loadCatalogWithCache,
@@ -50,6 +57,7 @@ import {
   rebuildCatalogBundleFromFirestore,
   addRestaurantApi,
   updateRestaurantApi,
+  updateRestaurantOptionGroupConfigsApi,
   toggleRestaurantActiveApi,
   updateRestaurantCustomOptionsApi,
   addOrUpdateMenuItemApi,
@@ -76,9 +84,11 @@ import type {
   LockRecord,
   MenuItem,
   MenuPayload,
+  OptionGroupConfig,
   OrderPayload,
   OrderRecord,
   Restaurant,
+  RestaurantOrderingMode,
   RestaurantTelephone,
   SpecialPrice,
 } from './types';
@@ -110,7 +120,7 @@ export function getEffectiveUnitPrice(
   return { unitPrice: basePrice, originalPrice: basePrice };
 }
 
-// 單一真相來源：計算單筆訂單總價（單價 + 單選/複選加點 + 臨時特製選項 + X選Y免費折抵）× 數量
+// 單一真相來源：計算單筆訂單總價（單價 + 單選/複選加點 + 臨時特製選項 + 群組/X選Y免費折抵）× 數量
 export function calculateItemPricing(params: {
   item: MenuItem;
   selectedPortion: string;
@@ -119,6 +129,7 @@ export function calculateItemPricing(params: {
   quantity: number;
   restaurantExtras: Extra[];
   specialPrices?: SpecialPrice[];
+  optionGroupConfigs?: Record<string, OptionGroupConfig> | null;
   curatedOptionGroups?: CuratedCustomOptionGroup[];
   selectedCuratedOptions?: Record<string, string[]>;
 }): {
@@ -139,6 +150,7 @@ export function calculateItemPricing(params: {
     quantity,
     restaurantExtras,
     specialPrices,
+    optionGroupConfigs,
     curatedOptionGroups,
     selectedCuratedOptions,
   } = params;
@@ -161,38 +173,14 @@ export function calculateItemPricing(params: {
     }
   });
 
-  const multipleExtrasList: { id: string; name: string; price: number }[] = [];
-  selectedExtras.forEach((eid) => {
-    const e = restaurantExtras.find((x) => String(x.id) === String(eid));
-    if (e) {
-      multipleExtrasList.push({
-        id: String(e.id),
-        name: e.name,
-        price: e.price,
-      });
-      extrasNames.push(e.name);
-    }
+  const multiCost = calculateMultipleExtrasCost({
+    selectedExtras,
+    restaurantExtras,
+    optionGroupConfigs,
+    legacyItemFreeCount: getFreeExtrasCount(item.name),
   });
-
-  const freeCount = getFreeExtrasCount(item.name);
-  if (freeCount !== null) {
-    const sortedList = [...multipleExtrasList].sort(
-      (a, b) => b.price - a.price,
-    );
-    const freeIds = new Set<string>();
-    for (let i = 0; i < Math.min(freeCount, sortedList.length); i++) {
-      freeIds.add(sortedList[i].id);
-    }
-    multipleExtrasList.forEach((e) => {
-      if (!freeIds.has(e.id)) {
-        extrasTotal += e.price;
-      }
-    });
-  } else {
-    multipleExtrasList.forEach((e) => {
-      extrasTotal += e.price;
-    });
-  }
+  extrasTotal += multiCost.total;
+  extrasNames.push(...multiCost.names);
 
   const { total: curatedOptionsTotal, noteSegments: curatedNoteSegments } =
     calculateCuratedOptionsResult(curatedOptionGroups, selectedCuratedOptions);
@@ -397,13 +385,23 @@ interface AppState {
     name: string;
     category: string;
     telephone?: string;
+    menuUrl?: string;
+    menuNote?: string;
+    orderingMode?: RestaurantOrderingMode;
   }) => Promise<{ ok: boolean; restaurantId?: string; error?: string }>;
   adminUpdateRestaurant: (data: {
     restaurantId: string;
     name?: string;
     category?: string;
     telephone?: string;
+    menuUrl?: string;
+    menuNote?: string;
+    orderingMode?: RestaurantOrderingMode;
   }) => Promise<{ ok: boolean; error?: string }>;
+  adminUpdateRestaurantOptionGroups: (
+    restaurantId: string,
+    optionGroupConfigs: Record<string, OptionGroupConfig>,
+  ) => Promise<{ ok: boolean; error?: string }>;
   adminToggleRestaurantActive: (
     restaurantId: string,
     isActive: boolean,
@@ -422,6 +420,7 @@ interface AppState {
   adminApplyChanges: (
     restaurantId: string,
     changes: unknown[],
+    optionGroupConfigs?: Record<string, OptionGroupConfig>,
   ) => Promise<{ ok: boolean; error?: string }>;
   adminSetSpecialPrice: (
     data: Record<string, unknown>,
@@ -904,9 +903,34 @@ export const useStore = create<AppState>((set, get) => {
       })),
 
     setSingleExtra: (group, id) =>
-      set((s) => ({
-        selectedSingleExtras: { ...s.selectedSingleExtras, [group]: id },
-      })),
+      set((s) => {
+        const nextRawSingle = { ...s.selectedSingleExtras, [group]: id };
+        const currentRest = s.menuPayload?.restaurants.find(
+          (r) => r.id === s.selectedRestaurant,
+        );
+        const allRestExtras =
+          s.menuPayload?.extras.filter(
+            (e) => e.restaurantId === s.selectedRestaurant,
+          ) || [];
+        const activeCurated = getActiveCuratedMenu(
+          s.locks,
+          s.selectedCategory,
+          s.selectedRestaurant,
+        );
+        const availableExtras = filterCuratedExtras(allRestExtras, activeCurated);
+        const pruned = pruneHiddenOptionSelections({
+          item: s.selectedItem,
+          restaurant: currentRest,
+          availableExtras,
+          selectedSingleExtras: nextRawSingle,
+          selectedExtras: s.selectedExtras,
+          allRestaurantExtras: allRestExtras,
+        });
+        return {
+          selectedSingleExtras: pruned.selectedSingleExtras,
+          selectedExtras: pruned.selectedExtras,
+        };
+      }),
 
     toggleCuratedOption: (groupId, optionName, type, required) =>
       set((s) => {
@@ -986,6 +1010,26 @@ export const useStore = create<AppState>((set, get) => {
         return { ok: false, error: validation.error };
       }
 
+      const availableForValidation = filterCuratedExtras(
+        restaurantExtras,
+        activeCurated,
+      );
+      const resolvedGroups = resolveVisibleOptionGroups({
+        item,
+        restaurant: currentRest,
+        availableExtras: availableForValidation,
+        selectedSingleExtras: state.selectedSingleExtras,
+        allRestaurantExtras: restaurantExtras,
+      });
+      const groupValidation = validateVisibleOptionGroups({
+        resolvedGroups,
+        selectedSingleExtras: state.selectedSingleExtras,
+        selectedExtras: state.selectedExtras,
+      });
+      if (!groupValidation.ok) {
+        return { ok: false, error: groupValidation.error };
+      }
+
       const {
         unitPrice,
         originalPrice,
@@ -1000,6 +1044,7 @@ export const useStore = create<AppState>((set, get) => {
         quantity: state.quantity,
         restaurantExtras,
         specialPrices: state.menuPayload?.specialPrices,
+        optionGroupConfigs: currentRest?.optionGroupConfigs,
         curatedOptionGroups: activeCurated?.customOptionGroups,
         selectedCuratedOptions: state.selectedCuratedOptions,
       });
@@ -1619,6 +1664,28 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
+    adminUpdateRestaurantOptionGroups: async (
+      restaurantId,
+      optionGroupConfigs,
+    ) => {
+      set({ adminLoading: true });
+      try {
+        await updateRestaurantOptionGroupConfigsApi(
+          restaurantId,
+          optionGroupConfigs,
+        );
+        await applyRebuiltCatalog();
+        set({ adminLoading: false });
+        return { ok: true };
+      } catch (e: unknown) {
+        set({ adminLoading: false });
+        return {
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
+    },
+
     adminToggleRestaurantActive: async (restaurantId, isActive) => {
       set({ adminLoading: true });
       try {
@@ -1671,13 +1738,14 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
-    adminApplyChanges: async (restaurantId, changes) => {
+    adminApplyChanges: async (restaurantId, changes, optionGroupConfigs) => {
       set({ adminLoading: true });
       try {
         await applyMenuChangesApi(
           restaurantId,
           changes as Array<Record<string, any>>,
           get().allRestaurants,
+          optionGroupConfigs,
         );
         await applyRebuiltCatalog();
         set({ adminLoading: false });

@@ -34,10 +34,12 @@ import type {
   LockRecord,
   MenuItem,
   MenuPayload,
+  OptionGroupConfig,
   OrderPayload,
   OrderRecord,
   Portion,
   Restaurant,
+  RestaurantOrderingMode,
   RestaurantTelephone,
   SpecialPrice,
 } from '../types';
@@ -293,6 +295,13 @@ export async function readFullMenuFromCollections(): Promise<{
       isActive: dat.isActive !== false,
       sweetnessOptions: dat.sweetnessOptions || null,
       iceOptions: dat.iceOptions || null,
+      optionGroupConfigs:
+        (dat.optionGroupConfigs as Record<string, OptionGroupConfig> | null) ||
+        null,
+      menuUrl: dat.menuUrl || '',
+      menuNote: dat.menuNote || '',
+      orderingMode:
+        dat.orderingMode === 'custom_only' ? 'custom_only' : 'standard',
       createdAt: dat.createdAt || '',
     };
   });
@@ -1400,12 +1409,18 @@ export async function addRestaurantApi(data: {
   name: string;
   category: string;
   telephone?: string;
+  menuUrl?: string;
+  menuNote?: string;
+  orderingMode?: RestaurantOrderingMode;
 }): Promise<string> {
   const restId = 'REST_' + Date.now();
   await setDoc(doc(db, 'restaurants', restId), {
     name: String(data.name || '').trim(),
     category: data.category || '正餐',
     telephone: String(data.telephone || '').trim(),
+    menuUrl: String(data.menuUrl || '').trim(),
+    menuNote: String(data.menuNote || '').trim(),
+    orderingMode: data.orderingMode === 'custom_only' ? 'custom_only' : 'standard',
     isActive: true,
     createdAt: new Date().toISOString(),
   });
@@ -1417,6 +1432,9 @@ export async function updateRestaurantApi(data: {
   name?: string;
   category?: string;
   telephone?: string;
+  menuUrl?: string;
+  menuNote?: string;
+  orderingMode?: RestaurantOrderingMode;
 }): Promise<void> {
   if (!data.restaurantId) throw new Error('未指定餐廳 ID');
   const updateData: Record<string, any> = {};
@@ -1424,7 +1442,25 @@ export async function updateRestaurantApi(data: {
   if (data.category !== undefined) updateData.category = data.category;
   if (data.telephone !== undefined)
     updateData.telephone = String(data.telephone).trim();
+  if (data.menuUrl !== undefined)
+    updateData.menuUrl = String(data.menuUrl).trim();
+  if (data.menuNote !== undefined)
+    updateData.menuNote = String(data.menuNote).trim();
+  if (data.orderingMode !== undefined)
+    updateData.orderingMode =
+      data.orderingMode === 'custom_only' ? 'custom_only' : 'standard';
   await updateDoc(doc(db, 'restaurants', data.restaurantId), updateData);
+}
+
+export async function updateRestaurantOptionGroupConfigsApi(
+  restaurantId: string,
+  optionGroupConfigs: Record<string, OptionGroupConfig>,
+): Promise<void> {
+  if (!restaurantId) throw new Error('未指定餐廳 ID');
+  const cleaned = stripUndefinedDeep(optionGroupConfigs);
+  await updateDoc(doc(db, 'restaurants', restaurantId), {
+    optionGroupConfigs: Object.keys(cleaned).length > 0 ? cleaned : null,
+  });
 }
 
 export async function toggleRestaurantActiveApi(
@@ -1620,8 +1656,14 @@ export async function applyMenuChangesApi(
   restaurantId: string,
   changes: Array<Record<string, any>>,
   knownRestaurants?: Restaurant[],
+  optionGroupConfigs?: Record<string, OptionGroupConfig>,
 ): Promise<number> {
-  if (!Array.isArray(changes) || changes.length === 0) return 0;
+  const hasGroupConfigs = Boolean(
+    optionGroupConfigs && Object.keys(optionGroupConfigs).length > 0,
+  );
+  if ((!Array.isArray(changes) || changes.length === 0) && !hasGroupConfigs) {
+    return 0;
+  }
 
   const restCatCache: Record<string, string> = {};
   knownRestaurants?.forEach((r) => {
@@ -1656,11 +1698,23 @@ export async function applyMenuChangesApi(
   const byIdMap = new Map<string, DocumentSnapshot>();
   const byNormMap = new Map<string, DocumentSnapshot>();
   const byBaseMap = new Map<string, DocumentSnapshot>();
+  const extraByGroupNormMap = new Map<string, DocumentSnapshot>();
+  const extraByNormMap = new Map<string, DocumentSnapshot>();
 
   restItemsSnap.docs.forEach((d) => {
     byIdMap.set(d.id, d);
     const dat = d.data();
     const norm = dat.normalizedName || normalizeName(dat.itemName || '');
+    if (dat.isExtra) {
+      const grpNorm = normalizeName(dat.extraGroup || '');
+      if (norm && !extraByGroupNormMap.has(`${grpNorm}_${norm}`)) {
+        extraByGroupNormMap.set(`${grpNorm}_${norm}`, d);
+      }
+      if (norm && !extraByNormMap.has(norm)) {
+        extraByNormMap.set(norm, d);
+      }
+      return;
+    }
     if (norm && !byNormMap.has(norm)) byNormMap.set(norm, d);
     const base = normalizeName(getBaseItemName(dat.itemName || ''));
     if (base && dat.isActive !== false && !byBaseMap.has(base)) {
@@ -1773,6 +1827,71 @@ export async function applyMenuChangesApi(
     const targetRestId = change.restaurantId || restaurantId;
     const itemName = String(change.itemName || change.name || '').trim();
     if (!itemName) continue;
+
+    // 獨立處理 Extras（單選套餐／複選加點），避免與同名主餐碰撞
+    if (change.isExtra === true) {
+      const extraType: 'single' | 'extra' =
+        change.extraType === 'single' ? 'single' : 'extra';
+      const extraGroup =
+        String(change.extraGroup || '').trim() ||
+        (extraType === 'single' ? '套餐' : '加點');
+      const norm = normalizeName(itemName);
+      const grpNorm = normalizeName(extraGroup);
+
+      let targetExtraDoc: DocumentSnapshot | undefined;
+      if (change.itemId && change.itemId !== '_OTHER_') {
+        targetExtraDoc = byIdMap.get(change.itemId);
+      }
+      if (!targetExtraDoc && targetRestId === restaurantId) {
+        targetExtraDoc =
+          extraByGroupNormMap.get(`${grpNorm}_${norm}`) ||
+          extraByNormMap.get(norm);
+      }
+
+      if (change.type === 'remove') {
+        if (targetExtraDoc) {
+          batch.update(targetExtraDoc.ref, { isActive: false });
+          await commitIfNeeded();
+          applied++;
+        }
+      } else if (targetExtraDoc) {
+        batch.update(targetExtraDoc.ref, {
+          itemName,
+          normalizedName: norm,
+          price: Number(change.price || 0),
+          isExtra: true,
+          extraGroup,
+          extraType,
+          category: '加點',
+          isActive: true,
+        });
+        await commitIfNeeded();
+        applied++;
+      } else {
+        const newRef = doc(collection(db, 'menuItems'));
+        batch.set(newRef, {
+          restaurantId: targetRestId,
+          itemName,
+          normalizedName: norm,
+          price: Number(change.price || 0),
+          category: '加點',
+          subCategory: '',
+          image: '',
+          flavors: '',
+          isExtra: true,
+          extraGroup,
+          extraType,
+          isActive: true,
+          limitedType: '',
+          startDate: '',
+          endDate: '',
+          createdAt: new Date().toISOString(),
+        });
+        await commitIfNeeded();
+        applied++;
+      }
+      continue;
+    }
 
     const restCat = await getRestCat(targetRestId);
     const subCat = String(change.subCategory || '').trim();
@@ -1941,6 +2060,22 @@ export async function applyMenuChangesApi(
       }
       applied++;
     }
+  }
+
+  if (hasGroupConfigs && restaurantId) {
+    const restRef = doc(db, 'restaurants', restaurantId);
+    const restSnap = await getDoc(restRef);
+    const prevConfigs =
+      (restSnap.data()?.optionGroupConfigs as
+        | Record<string, OptionGroupConfig>
+        | undefined) || {};
+    const merged = stripUndefinedDeep({
+      ...prevConfigs,
+      ...optionGroupConfigs,
+    });
+    batch.update(restRef, { optionGroupConfigs: merged });
+    await commitIfNeeded();
+    applied++;
   }
 
   await flushBatch();

@@ -6,6 +6,7 @@ import { useToast } from '../../hooks/useToast';
 import { dedupePortions } from '../../utils/normalize';
 import type { Portion } from '../../types';
 import Modal from '../common/Modal';
+import OptionGroupRulesPanel from './OptionGroupRulesPanel';
 
 interface EditingItem {
   restaurantId: string;
@@ -1057,6 +1058,11 @@ export default function MenuItemTable({ initialRestaurantId }: { initialRestaura
           加點 / 配料項目 ({regularExtras.length})
         </button>
       </div>
+
+      {/* Scoped & conditional option group rules panel (combos / extras tabs) */}
+      {selectedRest !== '__ALL__' && itemSection !== 'items' && (
+        <OptionGroupRulesPanel restaurantId={selectedRest} />
+      )}
 
       {/* Main List Section */}
       {itemSection === 'combos' ? (

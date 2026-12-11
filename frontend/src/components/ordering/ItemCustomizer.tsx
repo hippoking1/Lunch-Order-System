@@ -16,6 +16,7 @@ import {
   filterCuratedExtras,
   getEffectiveDrinkOptions,
 } from '../../utils/curatedMenu';
+import { resolveVisibleOptionGroups } from '../../utils/optionGroups';
 
 export default function ItemCustomizer() {
   const store = useStore();
@@ -44,14 +45,40 @@ export default function ItemCustomizer() {
     [store.selectedItem, activeCuratedMenu],
   );
 
-  const availableExtras = useMemo(() => {
-    if (!store.menuPayload || !store.selectedRestaurant)
-      return { single: {}, multiple: [] };
-    const all = store.menuPayload.extras.filter(
+  const currentRest = useMemo(() => {
+    return store.menuPayload?.restaurants.find(
+      (r) => r.id === store.selectedRestaurant,
+    );
+  }, [store.menuPayload, store.selectedRestaurant]);
+
+  const allRestaurantExtras = useMemo(() => {
+    if (!store.menuPayload || !store.selectedRestaurant) return [];
+    return store.menuPayload.extras.filter(
       (e) => e.restaurantId === store.selectedRestaurant,
     );
-    return filterCuratedExtras(all, activeCuratedMenu);
-  }, [store.menuPayload, store.selectedRestaurant, activeCuratedMenu]);
+  }, [store.menuPayload, store.selectedRestaurant]);
+
+  const availableExtras = useMemo(() => {
+    return filterCuratedExtras(allRestaurantExtras, activeCuratedMenu);
+  }, [allRestaurantExtras, activeCuratedMenu]);
+
+  const resolvedGroups = useMemo(
+    () =>
+      resolveVisibleOptionGroups({
+        item: store.selectedItem,
+        restaurant: currentRest,
+        availableExtras,
+        selectedSingleExtras: store.selectedSingleExtras,
+        allRestaurantExtras,
+      }),
+    [
+      store.selectedItem,
+      currentRest,
+      availableExtras,
+      store.selectedSingleExtras,
+      allRestaurantExtras,
+    ],
+  );
 
   const freeExtrasCount = useMemo(() => {
     if (!store.selectedItem) return null;
@@ -71,18 +98,15 @@ export default function ItemCustomizer() {
         totalPrice: 0,
       };
     }
-    const restaurantExtras =
-      store.menuPayload?.extras.filter(
-        (e) => e.restaurantId === store.selectedRestaurant,
-      ) || [];
     return calculateItemPricing({
       item: { ...store.selectedItem, portions },
       selectedPortion: store.selectedPortion,
       selectedSingleExtras: store.selectedSingleExtras,
       selectedExtras: store.selectedExtras,
       quantity: store.quantity,
-      restaurantExtras,
+      restaurantExtras: allRestaurantExtras,
       specialPrices: store.menuPayload?.specialPrices,
+      optionGroupConfigs: currentRest?.optionGroupConfigs,
       curatedOptionGroups: activeCuratedMenu?.customOptionGroups,
       selectedCuratedOptions: store.selectedCuratedOptions,
     });
@@ -93,17 +117,12 @@ export default function ItemCustomizer() {
     store.selectedSingleExtras,
     store.selectedExtras,
     store.quantity,
+    allRestaurantExtras,
     store.menuPayload,
-    store.selectedRestaurant,
+    currentRest,
     activeCuratedMenu,
     store.selectedCuratedOptions,
   ]);
-
-  const currentRest = useMemo(() => {
-    return store.menuPayload?.restaurants.find(
-      (r) => r.id === store.selectedRestaurant,
-    );
-  }, [store.menuPayload, store.selectedRestaurant]);
 
   const { sweetness: sweetnessOptions, ice: iceOptions } = useMemo(
     () => getEffectiveDrinkOptions(currentRest, activeCuratedMenu),
@@ -332,110 +351,200 @@ export default function ItemCustomizer() {
         </div>
       )}
 
-      {/* Single select extras */}
-      {Object.keys(availableExtras.single).map((group) => (
-        <div key={group}>
-          <label className="caption mb-1" style={{ display: 'block' }}>
-            {group}（單選）
-          </label>
-          <select
-            value={store.selectedSingleExtras[group] || ''}
-            onChange={(e) => store.setSingleExtra(group, e.target.value)}
-          >
-            <option value="">不加{group}</option>
-            {availableExtras.single[group].map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name} (+${e.price})
-              </option>
-            ))}
-          </select>
-        </div>
-      ))}
-
-      {/* Multi select extras */}
-      {availableExtras.multiple.length > 0 && (
-        <div>
-          <div className="caption mb-2">
-            加點（可複選
-            {freeExtrasCount !== null
-              ? `，已選 ${store.selectedExtras.length} / ${freeExtrasCount} 項配料`
-              : ''}
-            ）
-          </div>
-          <div className="flex gap-2 flex-wrap">
-            {availableExtras.multiple.map((e) => {
-              const isSelected = store.selectedExtras.includes(e.id);
-              const disabled =
-                freeExtrasCount !== null &&
-                store.selectedExtras.length >= freeExtrasCount &&
-                !isSelected;
-              return (
-                <button
-                  type="button"
-                  key={e.id}
-                  disabled={disabled}
-                  aria-pressed={isSelected}
-                  className={classNames('option-card', {
-                    selected: isSelected,
-                    disabled: disabled,
-                  })}
-                  onClick={() => {
-                    if (disabled) return;
-                    store.toggleExtra(e.id);
-                  }}
-                  style={{
-                    padding: '8px 14px',
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    opacity: disabled ? 0.45 : 1,
-                    cursor: disabled ? 'not-allowed' : 'pointer',
-                  }}
-                >
-                  {isSelected && (
-                    <Check
-                      size={14}
-                      strokeWidth={2.5}
-                      aria-hidden="true"
-                      style={{ color: 'var(--primary)', flexShrink: 0 }}
-                    />
-                  )}
-                  <span>{e.name}</span>{' '}
-                  {freeExtrasCount !== null ? (
-                    <span className="option-price" style={{ marginLeft: 6 }}>
-                      {e.price > 0 ? (
-                        <span>
-                          <span
-                            style={{
-                              textDecoration: 'line-through',
-                              opacity: 0.6,
-                            }}
-                          >
-                            +${e.price}
-                          </span>
-                          <span
-                            style={{
-                              color: 'var(--success)',
-                              marginLeft: '4px',
-                            }}
-                          >
-                            免費
-                          </span>
-                        </span>
-                      ) : (
-                        `+$${e.price}`
+      {/* Single select extras (scoped & conditional; <=6 options use 1-tap chips) */}
+      {resolvedGroups.single.map(({ group, options, config }) => {
+        const currentVal = store.selectedSingleExtras[group] || '';
+        const usePills = options.length <= 6;
+        return (
+          <div key={group}>
+            <div className="caption mb-2 flex items-center gap-2">
+              <span>{group}（單選）</span>
+              {config.required && (
+                <span className="badge badge-error" style={{ fontSize: 11 }}>
+                  必選
+                </span>
+              )}
+            </div>
+            {usePills ? (
+              <div className="spec-pill-group">
+                {!config.required && (
+                  <button
+                    type="button"
+                    aria-pressed={currentVal === ''}
+                    className={classNames('spec-pill', {
+                      selected: currentVal === '',
+                    })}
+                    onClick={() => store.setSingleExtra(group, '')}
+                  >
+                    不加{group}
+                  </button>
+                )}
+                {options.map((e) => {
+                  const isSel = String(currentVal) === String(e.id);
+                  return (
+                    <button
+                      type="button"
+                      key={e.id}
+                      aria-pressed={isSel}
+                      className={classNames('spec-pill', {
+                        selected: isSel,
+                      })}
+                      onClick={() =>
+                        store.setSingleExtra(
+                          group,
+                          isSel && !config.required ? '' : String(e.id),
+                        )
+                      }
+                    >
+                      {isSel && (
+                        <Check
+                          size={13}
+                          strokeWidth={2.5}
+                          aria-hidden="true"
+                          style={{ marginRight: 2 }}
+                        />
                       )}
-                    </span>
-                  ) : (
-                    <span className="option-price" style={{ marginLeft: 6 }}>
-                      +${e.price}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      {e.name}
+                      {e.price > 0 ? ` +$${e.price}` : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <select
+                value={currentVal}
+                onChange={(e) => store.setSingleExtra(group, e.target.value)}
+              >
+                <option value="">
+                  {config.required ? `請選擇${group}...` : `不加${group}`}
+                </option>
+                {options.map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.name} {e.price > 0 ? `(+$${e.price})` : '(+$0)'}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })}
+
+      {/* Multi select extras (grouped, scoped & conditional with maxSelect/freeSelectCount) */}
+      {resolvedGroups.multiple.map(({ group, options, config }) => {
+        const groupIds = new Set(options.map((o) => String(o.id)));
+        const selectedInGroupCount = store.selectedExtras.filter((id) =>
+          groupIds.has(String(id)),
+        ).length;
+        const effectiveFreeCount =
+          typeof config.freeSelectCount === 'number' &&
+          config.freeSelectCount > 0
+            ? config.freeSelectCount
+            : resolvedGroups.multiple.length === 1
+              ? freeExtrasCount
+              : null;
+        const effectiveMaxSelect =
+          typeof config.maxSelect === 'number' && config.maxSelect > 0
+            ? config.maxSelect
+            : effectiveFreeCount !== null &&
+                resolvedGroups.multiple.length === 1 &&
+                freeExtrasCount !== null
+              ? freeExtrasCount
+              : null;
+
+        return (
+          <div key={group}>
+            <div className="caption mb-2 flex items-center gap-2 flex-wrap">
+              <span>
+                {group}（可複選
+                {effectiveMaxSelect !== null
+                  ? `，已選 ${selectedInGroupCount} / ${effectiveMaxSelect} 項`
+                  : ''}
+                {effectiveFreeCount !== null
+                  ? `，前 ${effectiveFreeCount} 項免費`
+                  : ''}
+                ）
+              </span>
+              {config.required && (
+                <span className="badge badge-error" style={{ fontSize: 11 }}>
+                  必選
+                </span>
+              )}
+            </div>
+            <div className="flex gap-2 flex-wrap">
+              {options.map((e) => {
+                const isSelected = store.selectedExtras.includes(e.id);
+                const disabled =
+                  effectiveMaxSelect !== null &&
+                  selectedInGroupCount >= effectiveMaxSelect &&
+                  !isSelected;
+                return (
+                  <button
+                    type="button"
+                    key={e.id}
+                    disabled={disabled}
+                    aria-pressed={isSelected}
+                    className={classNames('option-card', {
+                      selected: isSelected,
+                      disabled: disabled,
+                    })}
+                    onClick={() => {
+                      if (disabled) return;
+                      store.toggleExtra(e.id);
+                    }}
+                    style={{
+                      padding: '8px 14px',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      opacity: disabled ? 0.45 : 1,
+                      cursor: disabled ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    {isSelected && (
+                      <Check
+                        size={14}
+                        strokeWidth={2.5}
+                        aria-hidden="true"
+                        style={{ color: 'var(--primary)', flexShrink: 0 }}
+                      />
+                    )}
+                    <span>{e.name}</span>{' '}
+                    {effectiveFreeCount !== null ? (
+                      <span className="option-price" style={{ marginLeft: 6 }}>
+                        {e.price > 0 ? (
+                          <span>
+                            <span
+                              style={{
+                                textDecoration: 'line-through',
+                                opacity: 0.6,
+                              }}
+                            >
+                              +${e.price}
+                            </span>
+                            <span
+                              style={{
+                                color: 'var(--success)',
+                                marginLeft: '4px',
+                              }}
+                            >
+                              免費
+                            </span>
+                          </span>
+                        ) : (
+                          `+$${e.price}`
+                        )}
+                      </span>
+                    ) : (
+                      <span className="option-price" style={{ marginLeft: 6 }}>
+                        +${e.price}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
 
       {/* Curated Menu Custom Temporary Option Groups */}
       {activeCuratedMenu?.customOptionGroups &&

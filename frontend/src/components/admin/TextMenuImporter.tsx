@@ -1,11 +1,28 @@
 import { useState, useMemo } from 'react';
-import { FileText, Check, X, Zap, AlertTriangle, Sparkles, RefreshCw, Copy } from 'lucide-react';
+import {
+  FileText,
+  Check,
+  X,
+  Zap,
+  AlertTriangle,
+  Sparkles,
+  RefreshCw,
+  Copy,
+  Download,
+  SlidersHorizontal,
+} from 'lucide-react';
 import classNames from 'classnames';
 import { useStore } from '../../store';
 import { useToast } from '../../hooks/useToast';
-import { parseMenuText } from '../../utils/menuParser';
-import { parseCsvMenuText } from '../../utils/csvMenuParser';
-import type { ParsedMenuItem } from '../../types';
+import {
+  parseFullCsvMenuBundle,
+  exportRestaurantToCsv,
+} from '../../utils/csvMenuParser';
+import type {
+  OptionGroupConfig,
+  ParsedExtraItem,
+  ParsedMenuItem,
+} from '../../types';
 
 const SAMPLE_CSV = `RestaurantID,ItemID,SubCategory,ItemName,Flavors,Price
 4,101,蘋果系列,蘋果香青,,70
@@ -168,8 +185,15 @@ RestaurantID,ItemID,PortionName,Price
 export default function TextMenuImporter({ initialRestaurantId }: { initialRestaurantId?: string } = {}) {
   const [text, setText] = useState('');
   const [selectedRestaurant, setSelectedRestaurant] = useState(initialRestaurantId || '__NONE__');
+  const [fullSync, setFullSync] = useState(false);
   const [parsedItems, setParsedItems] = useState<ParsedMenuItem[]>([]);
   const [checkedItems, setCheckedItems] = useState<Set<number>>(new Set());
+  const [parsedExtras, setParsedExtras] = useState<ParsedExtraItem[]>([]);
+  const [checkedExtras, setCheckedExtras] = useState<Set<number>>(new Set());
+  const [parsedGroupConfigs, setParsedGroupConfigs] = useState<
+    Record<string, OptionGroupConfig>
+  >({});
+  const [applyGroupConfigs, setApplyGroupConfigs] = useState(true);
   const menuPayload = useStore((s) => s.menuPayload);
   const allRestaurants = useStore((s) => s.allRestaurants);
   const adminApplyChanges = useStore((s) => s.adminApplyChanges);
@@ -220,6 +244,59 @@ RestaurantID,ItemID,PortionName,Price
     addToast('success', `已複製「${restName}」專用 Gem Prompt！直接貼給 Gemini 辨識即可`);
   };
 
+  const handleCopyFastFoodPrompt = () => {
+    const selectedObj = restaurants.find((r) => r.id === selectedRestaurant);
+    const restName = selectedObj ? selectedObj.name : '速食／複雜套餐餐廳';
+    const promptText = `角色任務：
+你是一位精準的餐飲資料建模專家。請將提供的「${restName}」最新菜單（圖片或文字）轉換為本系統支援的「四表 CSV」格式，特別處理主餐、獨立份量、配餐/飲料加點與作用域/條件依賴規則。
+
+第一部分：MenuItems（主餐與單品）
+欄位：RestaurantID,ItemID,SubCategory,ItemName,Flavors,Price
+- RestaurantID 固定填 1；ItemID 依 SubCategory 編號 101, 102, 201, 202...
+- SubCategory 請區分清楚（例：超值全餐主餐、1+1星級點、點心、飲品），以便下方套用作用域
+- Flavors 用逗號分隔（例：原味,辣味；若 1+1 優惠組合可將白區飲料放 Flavors）
+- Price 填單點最低價
+
+第二部分：ItemPortions（僅有不同份量/塊數時填寫，例：4塊/6塊/10塊、小/中/大）
+欄位：RestaurantID,ItemID,PortionName,Price
+
+第三部分：Extras（單選配餐、套餐飲料、選麵包/醬料或複選加點）
+欄位：RestaurantID,Group,Type,OptionName,Price
+- Group：群組名稱（例：配餐、套餐飲料、副餐升級、額外加點）
+- Type：single（單選）或 extra（複選）
+- Price：加價金額（無須加價填 0）
+
+第四部分：OptionGroups（規格群組作用域與條件依賴規則）
+欄位：Group,ApplicableSubCategories,DependsOnGroup,Required,MaxSelect,FreeSelectCount,SortOrder
+- ApplicableSubCategories：適用子分類，多個以 | 分隔（例：超值全餐主餐；留空＝全店通用）
+- DependsOnGroup：依賴的上層單選群組名稱（例：套餐飲料 填 配餐，代表選了配餐才顯示）
+- Required：true 或 false
+- MaxSelect / FreeSelectCount / SortOrder：選填數字（例：配菜5選3免費則 MaxSelect=3, FreeSelectCount=3）
+
+請直接輸出純 CSV 內容（四張表以空行分隔），不要多餘解說。`;
+
+    navigator.clipboard.writeText(promptText);
+    addToast('success', `已複製「${restName}」速食／複雜套餐四表 Gem Prompt！`);
+  };
+
+  const handleExportCurrentCsv = () => {
+    const rest = restaurants.find((r) => r.id === selectedRestaurant);
+    if (!rest) {
+      addToast('error', '請先在下方選擇要匯出的餐廳');
+      return;
+    }
+    const csv = exportRestaurantToCsv({
+      restaurant: rest,
+      items: menuPayload?.items || [],
+      extras: menuPayload?.extras || [],
+    });
+    navigator.clipboard.writeText(csv);
+    addToast(
+      'success',
+      `已複製「${rest.name}」現有完整菜單 CSV！可連同新菜單丟給 Gemini 精準比對更新`,
+    );
+  };
+
   const handleCleanupDuplicates = async () => {
     setCleaning(true);
     const targetRest = selectedRestaurant === '__NONE__' ? undefined : selectedRestaurant;
@@ -238,45 +315,80 @@ RestaurantID,ItemID,PortionName,Price
   const handleParse = () => {
     if (!text.trim()) return;
     const items = menuPayload?.items || [];
+    const extras = menuPayload?.extras || [];
     const targetRestObj = restaurants.find((r) => r.id === selectedRestaurant);
     const defaultCat = targetRestObj?.category || '正餐';
 
-    // Check if input is CSV format
-    const isCsv = text.toLowerCase().includes('restaurantid') || text.toLowerCase().includes('itemid');
+    const isCsv =
+      text.toLowerCase().includes('restaurantid') ||
+      text.toLowerCase().includes('itemid') ||
+      text.toLowerCase().includes('optionname') ||
+      text.toLowerCase().includes('applicablesubcategories');
 
-    let result: ParsedMenuItem[];
-    if (isCsv) {
-      result = parseCsvMenuText(text, items, selectedRestaurant, defaultCat);
-      // Auto-detect restaurant if not selected
-      if (selectedRestaurant === '__NONE__' && result.length > 0 && result[0].restaurantId) {
-        const detectedId = result[0].restaurantId;
-        const exists = restaurants.find((r) => r.id === detectedId);
-        if (exists) {
-          setSelectedRestaurant(detectedId);
-          // Re-parse with detected restaurant category
-          result = parseCsvMenuText(text, items, detectedId, exists.category || '正餐');
-        }
-      }
-    } else {
-      if (selectedRestaurant === '__NONE__') {
-        addToast('error', '請選擇目標餐廳');
-        return;
-      }
-      result = parseMenuText(text, items, selectedRestaurant, defaultCat);
+    if (!isCsv && selectedRestaurant === '__NONE__') {
+      addToast('error', '請選擇目標餐廳');
+      return;
     }
 
-    setParsedItems(result);
-    // 預設僅勾選真正有異動之品項 (排除 unchanged)
-    const changedIndices = result
+    let bundle = parseFullCsvMenuBundle({
+      text,
+      existingItems: items,
+      existingExtras: extras,
+      selectedRestaurantId: selectedRestaurant,
+      defaultCategory: defaultCat,
+      fullSync,
+    });
+
+    if (
+      isCsv &&
+      selectedRestaurant === '__NONE__' &&
+      bundle.items.length > 0 &&
+      bundle.items[0].restaurantId
+    ) {
+      const detectedId = bundle.items[0].restaurantId;
+      const exists = restaurants.find((r) => r.id === detectedId);
+      if (exists) {
+        setSelectedRestaurant(detectedId);
+        bundle = parseFullCsvMenuBundle({
+          text,
+          existingItems: items,
+          existingExtras: extras,
+          selectedRestaurantId: detectedId,
+          defaultCategory: exists.category || '正餐',
+          fullSync,
+        });
+      }
+    }
+
+    setParsedItems(bundle.items);
+    const changedIndices = bundle.items
       .map((item, i) => (item.changeType !== 'unchanged' ? i : -1))
       .filter((i) => i !== -1);
     setCheckedItems(new Set(changedIndices));
 
-    if (result.length === 0) {
-      addToast('info', '未找到可比對的品項內容');
+    setParsedExtras(bundle.extras);
+    const changedExtraIndices = bundle.extras
+      .map((ex, i) => (ex.changeType !== 'unchanged' ? i : -1))
+      .filter((i) => i !== -1);
+    setCheckedExtras(new Set(changedExtraIndices));
+
+    setParsedGroupConfigs(bundle.optionGroupConfigs);
+    setApplyGroupConfigs(Object.keys(bundle.optionGroupConfigs).length > 0);
+
+    const groupCount = Object.keys(bundle.optionGroupConfigs).length;
+    if (bundle.items.length === 0 && bundle.extras.length === 0 && groupCount === 0) {
+      addToast('info', '未找到可比對的品項、加點或群組規則內容');
     } else {
-      const changeCount = changedIndices.length;
-      addToast('success', `成功解析 ${result.length} 項品項，其中 ${changeCount} 項有異動待審`);
+      const summaryParts = [
+        bundle.items.length > 0
+          ? `餐點 ${bundle.items.length} 項（${changedIndices.length} 異動）`
+          : '',
+        bundle.extras.length > 0
+          ? `配餐/加點 ${bundle.extras.length} 項（${changedExtraIndices.length} 異動）`
+          : '',
+        groupCount > 0 ? `群組規則 ${groupCount} 組` : '',
+      ].filter(Boolean);
+      addToast('success', `解析完成：${summaryParts.join(' · ')}`);
     }
   };
 
@@ -301,21 +413,27 @@ RestaurantID,ItemID,PortionName,Price
   };
 
   const handleApply = async () => {
-    const selected = parsedItems.filter((_, i) => checkedItems.has(i));
-    if (selected.length === 0) return;
+    const selectedItems = parsedItems.filter((_, i) => checkedItems.has(i));
+    const selectedEx = parsedExtras.filter((_, i) => checkedExtras.has(i));
+    const hasGroups =
+      applyGroupConfigs && Object.keys(parsedGroupConfigs).length > 0;
+    if (selectedItems.length === 0 && selectedEx.length === 0 && !hasGroups) {
+      return;
+    }
 
-    // Group selected items by restaurantId
-    const itemsByRest = new Map<string, typeof selected>();
-    selected.forEach((item) => {
-      const rid = item.restaurantId || (selectedRestaurant !== '__NONE__' ? selectedRestaurant : '4');
-      if (!itemsByRest.has(rid)) itemsByRest.set(rid, []);
-      itemsByRest.get(rid)!.push(item);
-    });
+    const fallbackRestId =
+      selectedRestaurant !== '__NONE__' ? selectedRestaurant : '4';
 
-    let totalApplied = 0;
+    const changesByRest = new Map<string, Array<Record<string, unknown>>>();
+    const pushChange = (rid: string, ch: Record<string, unknown>) => {
+      const list = changesByRest.get(rid) || [];
+      list.push(ch);
+      changesByRest.set(rid, list);
+    };
 
-    for (const [restId, restItems] of itemsByRest.entries()) {
-      const changes = restItems.map((item) => ({
+    selectedItems.forEach((item) => {
+      const rid = item.restaurantId || fallbackRestId;
+      pushChange(rid, {
         type: item.changeType === 'sale' ? 'update' : item.changeType,
         itemId: item.itemId || item.matchedItemId || '',
         itemName: item.name,
@@ -325,11 +443,35 @@ RestaurantID,ItemID,PortionName,Price
         flavors: item.flavors,
         limitedType: item.limitedType,
         portions: item.portions,
-      }));
+      });
+    });
 
-      const result = await adminApplyChanges(restId, changes);
+    selectedEx.forEach((ex) => {
+      const rid = ex.restaurantId || fallbackRestId;
+      pushChange(rid, {
+        type: ex.changeType,
+        isExtra: true,
+        itemId: ex.id || ex.matchedExtraId || '',
+        itemName: ex.name,
+        price: ex.price,
+        extraGroup: ex.group,
+        extraType: ex.type,
+      });
+    });
+
+    if (hasGroups && !changesByRest.has(fallbackRestId)) {
+      changesByRest.set(fallbackRestId, []);
+    }
+
+    let totalApplied = 0;
+
+    for (const [restId, changes] of changesByRest.entries()) {
+      const groupPayload =
+        hasGroups && restId === fallbackRestId ? parsedGroupConfigs : undefined;
+      const result = await adminApplyChanges(restId, changes, groupPayload);
       if (result.ok) {
-        totalApplied += restItems.length;
+        totalApplied +=
+          changes.length + (groupPayload ? Object.keys(groupPayload).length : 0);
       } else {
         addToast('error', `餐廳 (${restId}) 套用失敗: ${result.error || '未知錯誤'}`);
       }
@@ -340,6 +482,9 @@ RestaurantID,ItemID,PortionName,Price
       setText('');
       setParsedItems([]);
       setCheckedItems(new Set());
+      setParsedExtras([]);
+      setCheckedExtras(new Set());
+      setParsedGroupConfigs({});
     }
   };
 
@@ -427,14 +572,31 @@ RestaurantID,ItemID,PortionName,Price
               type="button"
               className="btn btn-outline btn-sm flex items-center gap-1"
               onClick={handleCopyGemPrompt}
-              title="複製已為此餐廳量身設定的 Gemini Gem 分析 Prompt"
+              title="複製一般餐廳雙表 CSV 分析 Prompt"
             >
-              <Copy size={14} strokeWidth={1.5} /> 複製 Gem 專用 Prompt
+              <Copy size={14} strokeWidth={1.5} /> 一般 Gem Prompt
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm flex items-center gap-1"
+              onClick={handleCopyFastFoodPrompt}
+              title="複製速食／複雜套餐四表 CSV（含配餐與作用域依賴）Prompt"
+            >
+              <SlidersHorizontal size={14} strokeWidth={1.5} /> 速食四表 Prompt
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm flex items-center gap-1"
+              onClick={handleExportCurrentCsv}
+              disabled={selectedRestaurant === '__NONE__'}
+              title="匯出所選餐廳現有完整四表 CSV，方便貼給 AI 比對新菜單更新"
+            >
+              <Download size={14} strokeWidth={1.5} /> 匯出現有菜單 CSV
             </button>
           </div>
         </div>
         <p className="caption mb-2">
-          支援雙表格 CSV 格式 (<code>RestaurantID,ItemID,SubCategory,ItemName,Flavors,Price</code> 及 <code>RestaurantID,ItemID,PortionName,Price</code>)，貼入後系統將自動比對現有菜單並將異動匯入<b>待審變更</b>。
+          支援四表 CSV（<code>MenuItems</code> / <code>ItemPortions</code> / <code>Extras</code> 套餐加點 / <code>OptionGroups</code> 作用域與依賴規則），也完全相容舊版雙表 CSV 與純文字菜單。
         </p>
         <div style={{ background: 'var(--primary-muted)', border: '1px solid var(--divider-strong)', padding: '8px 12px', borderRadius: 8, fontSize: 12, marginBottom: 12, color: 'var(--text-secondary)' }}>
           <b>智慧解耦提示</b>：只要在下方選單選好目標餐廳，CSV 內的 <code>RestaurantID</code>（無論填 1、30 或任意值）系統皆會<b>自動套用至該餐廳</b>，且份量以 <code>ItemID</code> 自動關聯，完全無需手動修改隨機 ID。
@@ -463,6 +625,14 @@ RestaurantID,ItemID,PortionName,Price
           >
             <FileText size={16} /> 比對現有菜單 & 匯入待審變更
           </button>
+          <label className="curated-toggle-row" style={{ fontSize: 12 }}>
+            <input
+              type="checkbox"
+              checked={fullSync}
+              onChange={(e) => setFullSync(e.target.checked)}
+            />
+            <span>完整換季同步（未出現的常規品項自動列為停售，保留期間限定）</span>
+          </label>
         </div>
 
         <textarea
@@ -483,7 +653,9 @@ RestaurantID,ItemID,PortionName,Price
       </div>
 
       {/* Pending Changes Review Section */}
-      {parsedItems.length > 0 && (
+      {(parsedItems.length > 0 ||
+        parsedExtras.length > 0 ||
+        Object.keys(parsedGroupConfigs).length > 0) && (
         <div className="card animate-slide-up" style={{ border: '1px solid var(--primary)' }}>
           <div className="flex justify-between items-center flex-wrap gap-3 mb-3">
             <div>
@@ -711,16 +883,136 @@ RestaurantID,ItemID,PortionName,Price
             </div>
           )}
 
+          {/* Parsed Extras Diff Section */}
+          {parsedExtras.filter((e) => e.changeType !== 'unchanged').length > 0 && (
+            <div className="mb-4">
+              <div className="flex items-center gap-2 mb-2">
+                <SlidersHorizontal size={15} style={{ color: 'var(--primary)' }} />
+                <span className="font-semibold text-sm">
+                  配餐 / 加點項目異動 (Extras)
+                </span>
+                <span className="badge badge-primary" style={{ fontSize: 11 }}>
+                  {parsedExtras.filter((e) => e.changeType !== 'unchanged').length} 項
+                </span>
+              </div>
+              <div className="flex flex-col gap-2">
+                {parsedExtras.map((ex, idx) => {
+                  if (ex.changeType === 'unchanged') return null;
+                  const isChecked = checkedExtras.has(idx);
+                  const badgeCls =
+                    ex.changeType === 'add'
+                      ? 'badge-success'
+                      : ex.changeType === 'remove'
+                        ? 'badge-error'
+                        : 'badge-warning';
+                  return (
+                    <div
+                      key={`ex-${idx}-${ex.group}-${ex.name}`}
+                      className="flex items-center justify-between gap-2 p-2"
+                      style={{
+                        borderRadius: 'var(--radius-sm)',
+                        border: isChecked
+                          ? '1px solid var(--primary)'
+                          : '1px solid var(--divider)',
+                        background: isChecked
+                          ? 'var(--primary-muted)'
+                          : 'var(--surface)',
+                        cursor: 'pointer',
+                      }}
+                      onClick={() => {
+                        setCheckedExtras((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(idx)) next.delete(idx);
+                          else next.add(idx);
+                          return next;
+                        });
+                      }}
+                    >
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => {}}
+                          style={{ width: 16, height: 16, accentColor: 'var(--primary)' }}
+                        />
+                        <span className={classNames('badge', badgeCls)} style={{ fontSize: 10 }}>
+                          {ex.changeType.toUpperCase()}
+                        </span>
+                        <span className="badge badge-default" style={{ fontSize: 11 }}>
+                          {ex.group} · {ex.type === 'single' ? '單選' : '複選'}
+                        </span>
+                        <span className="font-semibold">{ex.name}</span>
+                      </div>
+                      <span className="mono font-semibold">
+                        {ex.oldPrice !== undefined && ex.oldPrice !== ex.price ? (
+                          <>
+                            <s className="text-muted" style={{ marginRight: 6 }}>
+                              +${ex.oldPrice}
+                            </s>
+                            <span style={{ color: 'var(--success)' }}>
+                              +${ex.price}
+                            </span>
+                          </>
+                        ) : (
+                          `+$${ex.price}`
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Parsed OptionGroup Rules Preview */}
+          {Object.keys(parsedGroupConfigs).length > 0 && (
+            <div className="mb-4 p-3" style={{ borderRadius: 8, border: '1px solid var(--glass-border-hover)', background: 'var(--surface)' }}>
+              <label className="curated-toggle-row mb-2" style={{ fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={applyGroupConfigs}
+                  onChange={(e) => setApplyGroupConfigs(e.target.checked)}
+                />
+                <span>
+                  同步套用 {Object.keys(parsedGroupConfigs).length} 組規格群組規則（作用域 / 依賴 / 必選）
+                </span>
+              </label>
+              <div className="flex flex-col gap-1">
+                {Object.entries(parsedGroupConfigs).map(([grp, cfg]) => (
+                  <div key={grp} className="label flex items-center gap-2 flex-wrap">
+                    <b style={{ color: 'var(--text-primary)' }}>{grp}</b>
+                    {cfg.applicableSubCategories && cfg.applicableSubCategories.length > 0 && (
+                      <span>· 限子分類：{cfg.applicableSubCategories.join('、')}</span>
+                    )}
+                    {cfg.dependsOnGroup && (
+                      <span>· 依賴：{cfg.dependsOnGroup}</span>
+                    )}
+                    {cfg.required && <span style={{ color: 'var(--error)' }}>· 必選</span>}
+                    {cfg.maxSelect && <span>· 最多 {cfg.maxSelect} 項</span>}
+                    {cfg.freeSelectCount && <span>· 前 {cfg.freeSelectCount} 項免費</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <hr className="divider" />
-          <div className="flex gap-3 justify-end items-center">
+          <div className="flex gap-3 justify-end items-center flex-wrap">
             <span className="caption">
-              即將套用 <b>{checkedItems.size}</b> 項變更至系統菜單
+              即將套用 <b>{checkedItems.size}</b> 項餐點
+              {checkedExtras.size > 0 ? ` + ${checkedExtras.size} 項配餐/加點` : ''}
+              {applyGroupConfigs && Object.keys(parsedGroupConfigs).length > 0
+                ? ` + ${Object.keys(parsedGroupConfigs).length} 組群組規則`
+                : ''}
             </span>
             <button
               className="btn btn-ghost"
               onClick={() => {
                 setParsedItems([]);
                 setCheckedItems(new Set());
+                setParsedExtras([]);
+                setCheckedExtras(new Set());
+                setParsedGroupConfigs({});
               }}
             >
               取消
@@ -728,9 +1020,13 @@ RestaurantID,ItemID,PortionName,Price
             <button
               className="btn btn-primary"
               onClick={handleApply}
-              disabled={checkedItems.size === 0}
+              disabled={
+                checkedItems.size === 0 &&
+                checkedExtras.size === 0 &&
+                !(applyGroupConfigs && Object.keys(parsedGroupConfigs).length > 0)
+              }
             >
-              <Check size={16} /> 確認並套用 {checkedItems.size} 項變更
+              <Check size={16} /> 確認並套用變更
             </button>
           </div>
         </div>
