@@ -211,7 +211,12 @@ export default function TextMenuImporter({ initialRestaurantId }: { initialResta
     const selectedObj = restaurants.find((r) => r.id === selectedRestaurant);
     const restName = selectedObj ? selectedObj.name : '此餐廳';
     const promptText = `角色任務：
-你是一位精準的資料處理專家，專精於 OCR 文字提取與結構化資料轉換。請分析這張菜單照片，並將其轉換為適合「${restName}」匯入系統的 CSV 資料表格。
+你是一位精準的餐飲資料處理專家，專精於菜單 OCR 辨識、聯網查價與結構化資料轉換。請整理「${restName}」的最新菜單與價格，轉換為適合匯入訂餐系統的 CSV 資料表格。
+
+資料來源規則（請依實際輸入自動判斷）：
+- 【有附菜單圖片或文字】：以我提供的內容為主；若局部模糊或缺漏價格，請上網搜尋「台灣 ${restName} 最新菜單價格」交叉確認並補齊。
+- 【未附圖片或文字】：請主動上網搜尋「台灣 ${restName} 最新菜單 價目表」（優先採用台灣官網或門市內用／外帶價，避免混用外送平台加價），整理常駐主力菜單與最新價格。
+- 若我同時貼上「現有舊菜單 CSV」，請比對最新資訊後輸出更新後的完整 CSV。
 
 具體指令與欄位需求：
 
@@ -223,7 +228,7 @@ RestaurantID,ItemID,SubCategory,ItemName,Flavors,Price
 - SubCategory：菜單上的分類小標題（如：泰式系列、經典茶飲、超值便當）
 - ItemName：餐點名稱
 - Flavors：若有口味選擇請列出，以逗號分隔（如：辣,不辣；若無則留空）
-- Price：若有不同份量，填入「最低」單價；無份量之分則填固定單價
+- Price：純數字（勿加 $ 或元）；若有不同份量填「最低」單價，無份量之分則填固定單價
 
 第二部分：請輸出 ItemPortions 表格（CSV 格式）
 注意：僅針對同一個餐點有不同份量（如：大/中/小、瓶裝/杯裝）才填寫此表。
@@ -232,30 +237,35 @@ RestaurantID,ItemID,PortionName,Price
 - RestaurantID：直接填入 1
 - ItemID：必須與上方 MenuItems 對應的 ItemID 完全一致
 - PortionName：份量名稱（如：大、小、杯、瓶）
-- Price：該份量對應的價格
+- Price：純數字，該份量對應的價格
 
 約束條件：
 1. 確保 ItemID 在兩張表中能正確對應，這是我系統份量關聯的關鍵。
 2. 忽略菜單中的裝飾性文字、電話、地址或廣告標語。
-3. 輸出純 CSV 格式，方便我直接複製貼上。
-4. 若圖片文字模糊，請在該欄位標註 [待確認]。`;
+3. 請先輸出可直接複製貼上的純 CSV 區塊（兩張表以空行分隔），Price 欄位一律維持純數字。
+4. 若有不確定價格、僅查到外送價或文字模糊待確認的品項，請在 CSV 區塊「之後」另列清單提醒我，勿把 [待確認] 寫進 Price 數字欄。`;
 
     navigator.clipboard.writeText(promptText);
-    addToast('success', `已複製「${restName}」專用 Gem Prompt！直接貼給 Gemini 辨識即可`);
+    addToast('success', `已複製「${restName}」專用 Gem Prompt（支援無圖聯網查價）！`);
   };
 
   const handleCopyFastFoodPrompt = () => {
     const selectedObj = restaurants.find((r) => r.id === selectedRestaurant);
     const restName = selectedObj ? selectedObj.name : '速食／複雜套餐餐廳';
     const promptText = `角色任務：
-你是一位精準的餐飲資料建模專家。請將提供的「${restName}」最新菜單（圖片或文字）轉換為本系統支援的「四表 CSV」格式，特別處理主餐、獨立份量、配餐/飲料加點與作用域/條件依賴規則。
+你是一位精準的餐飲資料建模專家。請整理「${restName}」的最新菜單與價格，轉換為本系統支援的「四表 CSV」格式，特別處理主餐、獨立份量、配餐/飲料加點與作用域/條件依賴規則。
+
+資料來源規則（請依實際輸入自動判斷）：
+- 【有附菜單圖片或文字】：以我提供的內容為準，缺漏或模糊處再上網補查台灣最新官方價格。
+- 【未附圖片或文字】：請直接主動上網搜尋「台灣 ${restName} 最新菜單 價目表 配餐價格」（優先採用台灣官網／門市價，避免混用外送平台價；若有早餐與一般時段之分，若我未特別指定請預設整理午晚餐一般時段菜單）。
+- 若我同時貼上「現有舊菜單 CSV」，請比對官網最新菜單與配餐價格後輸出更新版四表 CSV。
 
 第一部分：MenuItems（主餐與單品）
 欄位：RestaurantID,ItemID,SubCategory,ItemName,Flavors,Price
 - RestaurantID 固定填 1；ItemID 依 SubCategory 編號 101, 102, 201, 202...
 - SubCategory 請區分清楚（例：超值全餐主餐、1+1星級點、點心、飲品），以便下方套用作用域
 - Flavors 用逗號分隔（例：原味,辣味；若 1+1 優惠組合可將白區飲料放 Flavors）
-- Price 填單點最低價
+- Price 填單點最低價（純數字，勿加 $ 或文字）
 
 第二部分：ItemPortions（僅有不同份量/塊數時填寫，例：4塊/6塊/10塊、小/中/大）
 欄位：RestaurantID,ItemID,PortionName,Price
@@ -264,7 +274,7 @@ RestaurantID,ItemID,PortionName,Price
 欄位：RestaurantID,Group,Type,OptionName,Price
 - Group：群組名稱（例：配餐、套餐飲料、副餐升級、額外加點）
 - Type：single（單選）或 extra（複選）
-- Price：加價金額（無須加價填 0）
+- Price：純數字加價金額（無須加價填 0）
 
 第四部分：OptionGroups（規格群組作用域與條件依賴規則）
 欄位：Group,ApplicableSubCategories,DependsOnGroup,Required,MaxSelect,FreeSelectCount,SortOrder
@@ -273,10 +283,13 @@ RestaurantID,ItemID,PortionName,Price
 - Required：true 或 false
 - MaxSelect / FreeSelectCount / SortOrder：選填數字（例：配菜5選3免費則 MaxSelect=3, FreeSelectCount=3）
 
-請直接輸出純 CSV 內容（四張表以空行分隔），不要多餘解說。`;
+約束條件：
+1. 請將四張表放在同一個純 CSV 程式碼區塊內，各表以一個空行分隔，方便我一鍵複製貼上匯入。
+2. 所有 Price 欄位皆須為純數字，不要加 $、元或 [待確認]。
+3. 若為聯網搜尋取得，請在 CSV 區塊「之後」簡短附上資料年份/來源與任何不確定（或僅查到外送價）的品項備註。`;
 
     navigator.clipboard.writeText(promptText);
-    addToast('success', `已複製「${restName}」速食／複雜套餐四表 Gem Prompt！`);
+    addToast('success', `已複製「${restName}」速食四表 Prompt（支援無圖聯網查價）！`);
   };
 
   const handleExportCurrentCsv = () => {
