@@ -164,3 +164,26 @@ test('exportRestaurantToCsv 匯出後再解析應為零異動 round-trip', () =>
   );
   assert.deepEqual(reParsed.optionGroupConfigs, rest.optionGroupConfigs);
 });
+
+test('parseFullCsvMenuBundle 正確合併未加引號的多逗號 Flavors（如 1+1 星級點與麥脆鷄腿）', () => {
+  const csv = `RestaurantID,ItemID,SubCategory,ItemName,Flavors,Price
+1,112,超值全餐主餐,麥脆鷄腿(2塊),原味,辣味,126
+1,201,1+1星級點,50元星級點-麥香鷄,可樂,可樂zero,雪碧,檸檬風味紅茶,無糖綠茶,無糖紅茶,熱紅茶,50`;
+
+  const bundle = parseFullCsvMenuBundle({
+    text: csv,
+    existingItems: [],
+    existingExtras: [],
+    selectedRestaurantId: 'rest_mcd',
+    defaultCategory: '正餐',
+  });
+
+  assert.equal(bundle.items.length, 2);
+  assert.equal(bundle.items[0].price, 126);
+  assert.equal(bundle.items[0].flavors, '原味, 辣味');
+  assert.equal(bundle.items[1].price, 50);
+  assert.equal(
+    bundle.items[1].flavors,
+    '可樂, 可樂zero, 雪碧, 檸檬風味紅茶, 無糖綠茶, 無糖紅茶, 熱紅茶',
+  );
+});

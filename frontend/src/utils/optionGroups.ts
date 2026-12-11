@@ -52,18 +52,25 @@ export function isOptionGroupVisible(params: {
     const selectedId = selectedSingleExtras[depGroup];
     if (!selectedId) return false;
 
+    const matched = allRestaurantExtras.find(
+      (e) => String(e.id) === String(selectedId),
+    );
+
     if (
       Array.isArray(config.dependsOnValues) &&
       config.dependsOnValues.length > 0
     ) {
-      const matched = allRestaurantExtras.find(
-        (e) => String(e.id) === String(selectedId),
-      );
       if (!matched) return false;
       const allowedVals = new Set(
         config.dependsOnValues.map((v) => v.trim()).filter(Boolean),
       );
       if (allowedVals.size > 0 && !allowedVals.has(matched.name.trim())) {
+        return false;
+      }
+    } else if (matched && matched.price === 0) {
+      // 若上層選到 0 元「單點(不選配餐) / 不選 / 不加 / 無需」這類否定選項，視為未搭配，不展開下游依賴群組
+      const optName = matched.name.trim();
+      if (/^(?:單點\s*[（(]?\s*不[選加]|不[選加]|無(?:需|配餐)?$)/.test(optName)) {
         return false;
       }
     }

@@ -325,27 +325,54 @@ export function parseFullCsvMenuBundle(params: {
     if (cols.length < 3) continue;
 
     if (currentMode === 'item') {
-      const [rId, iId, subCat, name, flav, prStr] = cols;
-      const price = parseFloat(prStr);
-      if (rId && name && !isNaN(price)) {
-        csvItemRows.push({
-          restaurantId: rId,
-          itemId: iId || '',
-          subCategory: subCat || '',
-          itemName: name,
-          flavors: flav || '',
-          price,
-        });
-      } else if (cols.length >= 4 && !isNaN(parseFloat(cols[cols.length - 1]))) {
-        const lastPrice = parseFloat(cols[cols.length - 1]);
+      const lastCol = cols[cols.length - 1];
+      const lastPrice = parseFloat(lastCol);
+
+      if (cols.length > 6 && cols[0] && cols[3] && !isNaN(lastPrice)) {
+        // 未加雙引號的多逗號 Flavors 欄位（例：1,201,1+1星級點,50元星級點-麥香鷄,可樂,雪碧,熱紅茶,50）
+        const mergedFlavors = cols
+          .slice(4, cols.length - 1)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join(', ');
         csvItemRows.push({
           restaurantId: cols[0],
           itemId: cols[1] || '',
           subCategory: cols[2] || '',
           itemName: cols[3] || '',
-          flavors: cols[4] || '',
+          flavors: mergedFlavors,
           price: lastPrice,
         });
+      } else {
+        const [rId, iId, subCat, name, flav, prStr] = cols;
+        const price = parseFloat(prStr);
+        if (rId && name && !isNaN(price)) {
+          csvItemRows.push({
+            restaurantId: rId,
+            itemId: iId || '',
+            subCategory: subCat || '',
+            itemName: name,
+            flavors: flav || '',
+            price,
+          });
+        } else if (cols.length >= 4 && !isNaN(lastPrice)) {
+          const mergedFlavors =
+            cols.length >= 5
+              ? cols
+                  .slice(4, cols.length - 1)
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+                  .join(', ')
+              : '';
+          csvItemRows.push({
+            restaurantId: cols[0],
+            itemId: cols[1] || '',
+            subCategory: cols[2] || '',
+            itemName: cols[3] || '',
+            flavors: mergedFlavors,
+            price: lastPrice,
+          });
+        }
       }
     } else if (currentMode === 'portion') {
       const [rId, iId, pName, prStr] = cols;

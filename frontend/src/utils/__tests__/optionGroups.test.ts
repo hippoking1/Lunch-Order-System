@@ -201,3 +201,28 @@ test('複選上限 maxSelect 與群組免費折抵 freeSelectCount 計價正確'
   assert.equal(cost.total, 15);
   assert.deepEqual(cost.names, ['花椰菜', '溏心蛋', '地瓜泥']);
 });
+
+test('上層配餐若選到 0 元「單點(不選配餐)」不觸發展開下游必選套餐飲料', () => {
+  const extrasWithNone: Extra[] = [
+    { id: 'c0', restaurantId: 'mcd', name: '單點(不選配餐)', price: 0, type: 'single', group: '配餐' },
+    ...extras,
+  ];
+  const availWithNone = {
+    single: {
+      配餐: extrasWithNone.filter((e) => e.group === '配餐'),
+      套餐飲料: extrasWithNone.filter((e) => e.group === '套餐飲料'),
+    },
+    multiple: extrasWithNone.filter((e) => e.type === 'extra'),
+  };
+  const resolved = resolveVisibleOptionGroups({
+    item: bigMac,
+    restaurant: mcdRestaurant,
+    availableExtras: availWithNone,
+    selectedSingleExtras: { 配餐: 'c0' },
+    allRestaurantExtras: extrasWithNone,
+  });
+  assert.deepEqual(
+    resolved.single.map((g) => g.group),
+    ['配餐'],
+  );
+});

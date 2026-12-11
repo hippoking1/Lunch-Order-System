@@ -28,7 +28,7 @@ export function parseItemFlavors(flavors?: string | null): string[] {
   if (!flavors) return [];
   const seen = new Set<string>();
   const result: string[] = [];
-  for (const part of flavors.split(/[,，]/)) {
+  for (const part of flavors.split(/[,，、|]/)) {
     const trimmed = part.trim();
     if (trimmed && !seen.has(trimmed)) {
       seen.add(trimmed);

@@ -227,7 +227,7 @@ RestaurantID,ItemID,SubCategory,ItemName,Flavors,Price
 - ItemID：請依照 SubCategory 類別從 101, 102... 201, 202... 依序編號
 - SubCategory：菜單上的分類小標題（如：泰式系列、經典茶飲、超值便當）
 - ItemName：餐點名稱
-- Flavors：若有口味選擇請列出，以逗號分隔（如：辣,不辣；若無則留空）
+- Flavors：若有口味選擇請列出，以頓號分隔（如：辣、不辣）或用雙引號包住逗號（如："辣,不辣"）；若無則留空
 - Price：純數字（勿加 $ 或元）；若有不同份量填「最低」單價，無份量之分則填固定單價
 
 第二部分：請輸出 ItemPortions 表格（CSV 格式）
@@ -264,7 +264,7 @@ RestaurantID,ItemID,PortionName,Price
 欄位：RestaurantID,ItemID,SubCategory,ItemName,Flavors,Price
 - RestaurantID 固定填 1；ItemID 依 SubCategory 編號 101, 102, 201, 202...
 - SubCategory 請區分清楚（例：超值全餐主餐、1+1星級點、點心、飲品），以便下方套用作用域
-- Flavors 用逗號分隔（例：原味,辣味；若 1+1 優惠組合可將白區飲料放 Flavors）
+- Flavors 用頓號分隔（例：原味、辣味）或以雙引號包住逗號（例："可樂,雪碧,紅茶"），切勿在無引號情況下混用半形逗號；1+1 優惠組合可將白區飲料放 Flavors
 - Price 填單點最低價（純數字，勿加 $ 或文字）
 
 第二部分：ItemPortions（僅有不同份量/塊數時填寫，例：4塊/6塊/10塊、小/中/大）
@@ -273,7 +273,7 @@ RestaurantID,ItemID,PortionName,Price
 第三部分：Extras（單選配餐、套餐飲料、選麵包/醬料或複選加點）
 欄位：RestaurantID,Group,Type,OptionName,Price
 - Group：群組名稱（例：配餐、套餐飲料、副餐升級、額外加點）
-- Type：single（單選）或 extra（複選）
+- Type：single（單選）或 extra（複選）。注意：系統已內建「不加XX」選項，單選群組請勿另外建「單點(不選配餐)」這類空選項，並將非強制加購群組（如「配餐」）的 Required 設為 false
 - Price：純數字加價金額（無須加價填 0）
 
 第四部分：OptionGroups（規格群組作用域與條件依賴規則）
