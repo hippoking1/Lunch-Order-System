@@ -136,6 +136,10 @@ export interface CuratedMenuConfig {
   enabled: boolean;
   title?: string;
   announcement?: string;
+  /** 開放點餐開始時間（UTC ISO-8601 字串；未設定表示立即開放） */
+  orderStartAt?: string;
+  /** 開放點餐截止時間（UTC ISO-8601 字串；未設定表示不限截止時間） */
+  orderEndAt?: string;
   /** 開放的 MenuItem.id 清單（啟用時至少 1 項） */
   allowedItemIds: string[];
   /** 個別品項的份量／口味限縮規則（key = MenuItem.id） */
@@ -162,6 +166,15 @@ export interface LockRecord {
   lockedBy: string;
   lockedAt: string;
   curatedMenu?: CuratedMenuConfig | null;
+}
+
+export interface ScheduledCuratedMenu {
+  date: string;
+  category: string;
+  restaurantId: string;
+  lockedBy: string;
+  lockedAt: string;
+  curatedMenu: CuratedMenuConfig;
 }
 
 export interface CuratedMenuPreset {

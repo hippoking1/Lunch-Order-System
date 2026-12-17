@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import classNames from 'classnames';
 import {
   Bookmark,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronUp,
@@ -17,10 +18,17 @@ import {
 } from 'lucide-react';
 import { useStore, isDrinkItem } from '../../store';
 import { useToast } from '../../hooks/useToast';
-import { SWEETNESS_OPTIONS, ICE_OPTIONS } from '../../constants';
+import { CATEGORIES, SWEETNESS_OPTIONS, ICE_OPTIONS } from '../../constants';
+import { getTodayDateString } from '../../services/firestoreApi';
 import { dedupePortions } from '../../utils/normalize';
-import { parseItemFlavors } from '../../utils/curatedMenu';
+import {
+  parseItemFlavors,
+  isoToDateTimeLocalInput,
+  dateTimeLocalInputToIso,
+  formatDateWithWeekday,
+} from '../../utils/curatedMenu';
 import type {
+  Category,
   CuratedCustomOptionGroup,
   CuratedItemRule,
   CuratedMenuConfig,
@@ -34,9 +42,22 @@ interface CuratedMenuEditorModalProps {
   onClose: () => void;
   category: string;
   restaurantId: string;
+  /** 目標訂餐日（預設為目前 store.date；預約模式可自由調整） */
+  targetDate?: string;
+  /** 是否允許在彈窗內切換目標訂餐日、分類與餐廳（預約建立模式） */
+  allowPickTarget?: boolean;
 }
 
 type ExtrasMode = 'all' | 'none' | 'custom';
+
+function shiftDateString(dateStr: string, deltaDays: number): string {
+  const m = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return dateStr;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  d.setDate(d.getDate() + deltaDays);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 
 function buildInitialDraft(
   existing: CuratedMenuConfig | null | undefined,
@@ -83,9 +104,15 @@ function buildInitialDraft(
     options: g.options.map((o) => ({ ...o })),
   }));
 
+  const startLocal = isoToDateTimeLocalInput(existing?.orderStartAt);
+  const endLocal = isoToDateTimeLocalInput(existing?.orderEndAt);
+
   return {
     title: existing?.title || '',
     announcement: existing?.announcement || '',
+    useTimeWindow: Boolean(startLocal || endLocal),
+    orderStartLocal: startLocal,
+    orderEndLocal: endLocal,
     selectedItemIds: allowedIds,
     itemRules,
     extrasMode,
@@ -108,20 +135,49 @@ export default function CuratedMenuEditorModal(
 
 function CuratedMenuEditorModalContent({
   onClose,
-  category,
-  restaurantId,
+  category: initialCategory,
+  restaurantId: initialRestaurantId,
+  targetDate: initialTargetDate,
+  allowPickTarget = false,
 }: CuratedMenuEditorModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
+  const todayStr = useMemo(() => getTodayDateString(), []);
+  const storeDate = useStore((s) => s.date);
   const menuPayload = useStore((s) => s.menuPayload);
   const locks = useStore((s) => s.locks);
+  const scheduledCuratedMenus = useStore((s) => s.scheduledCuratedMenus);
   const curatedPresetsMap = useStore((s) => s.curatedPresets);
   const updateCategoryCuratedMenu = useStore((s) => s.updateCategoryCuratedMenu);
+  const deleteScheduledCuratedMenu = useStore(
+    (s) => s.deleteScheduledCuratedMenu,
+  );
   const fetchCuratedPresets = useStore((s) => s.fetchCuratedPresets);
   const saveCuratedPreset = useStore((s) => s.saveCuratedPreset);
   const deleteCuratedPreset = useStore((s) => s.deleteCuratedPreset);
   const addToast = useToast((s) => s.addToast);
+
+  const [targetDate, setTargetDate] = useState(
+    () => initialTargetDate || storeDate || todayStr,
+  );
+  const [category, setCategory] = useState<string>(
+    () => initialCategory || '正餐',
+  );
+
+  const restaurantsInCategory = useMemo(
+    () =>
+      (menuPayload?.restaurants || []).filter((r) => r.category === category),
+    [menuPayload, category],
+  );
+
+  const [restaurantId, setRestaurantId] = useState<string>(() => {
+    if (initialRestaurantId) return initialRestaurantId;
+    const first = (menuPayload?.restaurants || []).find(
+      (r) => r.category === (initialCategory || '正餐'),
+    );
+    return first?.id || '';
+  });
 
   const restaurant = useMemo(
     () => menuPayload?.restaurants.find((r) => r.id === restaurantId) || null,
@@ -170,26 +226,42 @@ function CuratedMenuEditorModalContent({
     [restaurant],
   );
 
+  // 尋找該 (targetDate, category, restaurantId) 是否已有特製菜單設定
   const existingCurated = useMemo(() => {
-    const lock = locks?.[category];
-    if (lock && lock.restaurantId === restaurantId && lock.curatedMenu?.enabled) {
-      return lock.curatedMenu;
+    if (targetDate === storeDate) {
+      const lock = locks?.[category];
+      if (lock && lock.restaurantId === restaurantId && lock.curatedMenu?.enabled) {
+        return lock.curatedMenu;
+      }
     }
-    return null;
-  }, [locks, category, restaurantId]);
+    const sched = scheduledCuratedMenus.find(
+      (s) =>
+        s.date === targetDate &&
+        s.category === category &&
+        s.restaurantId === restaurantId,
+    );
+    return sched?.curatedMenu || null;
+  }, [locks, scheduledCuratedMenus, targetDate, storeDate, category, restaurantId]);
 
   const presets = curatedPresetsMap[restaurantId] || [];
 
   const initialDraft = useMemo(
     () => buildInitialDraft(existingCurated, baseSweetness, baseIce),
-    // 只在掛載時計算初始草稿，避免遠端 onSnapshot 更新把使用者編輯到一半的內容蓋掉
+    // 只在掛載時計算初始草稿，避免遠端 onSnapshot 更新蓋掉編輯中的內容
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
-  // Draft form state (initialized once on modal mount)
+  // Draft form state
   const [title, setTitle] = useState(initialDraft.title);
   const [announcement, setAnnouncement] = useState(initialDraft.announcement);
+  const [useTimeWindow, setUseTimeWindow] = useState(
+    () => initialDraft.useTimeWindow || (allowPickTarget && targetDate > todayStr),
+  );
+  const [orderStartLocal, setOrderStartLocal] = useState(
+    initialDraft.orderStartLocal,
+  );
+  const [orderEndLocal, setOrderEndLocal] = useState(initialDraft.orderEndLocal);
   const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(
     () => initialDraft.selectedItemIds,
   );
@@ -230,19 +302,72 @@ function CuratedMenuEditorModalContent({
   const [showSavePreset, setShowSavePreset] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
   const [savingPreset, setSavingPreset] = useState(false);
-  // Per custom group option draft input
   const [optionDrafts, setOptionDrafts] = useState<
     Record<string, { name: string; price: string }>
   >({});
 
-  // Fetch presets on mount
+  // 當在預約建立模式切換餐廳時，重置勾選品項與載入新餐廳範本
+  const handleSelectTargetRestaurant = (nextRestId: string) => {
+    setRestaurantId(nextRestId);
+    const nextRest = menuPayload?.restaurants.find((r) => r.id === nextRestId);
+    const nextSweet =
+      nextRest?.sweetnessOptions && nextRest.sweetnessOptions.length > 0
+        ? [...nextRest.sweetnessOptions]
+        : [...SWEETNESS_OPTIONS];
+    const nextIce =
+      nextRest?.iceOptions && nextRest.iceOptions.length > 0
+        ? [...nextRest.iceOptions]
+        : [...ICE_OPTIONS];
+    const matchedSched = scheduledCuratedMenus.find(
+      (s) =>
+        s.date === targetDate &&
+        s.category === category &&
+        s.restaurantId === nextRestId,
+    );
+    const draft = buildInitialDraft(
+      matchedSched?.curatedMenu || null,
+      nextSweet,
+      nextIce,
+    );
+    setSelectedItemIds(draft.selectedItemIds);
+    setItemRules(draft.itemRules);
+    setExtrasMode(draft.extrasMode);
+    setSelectedExtraIds(draft.selectedExtraIds);
+    setSelectedSweetness(draft.selectedSweetness);
+    setSelectedIce(draft.selectedIce);
+    setExpandedItemIds(new Set());
+    setAppliedPresetName(draft.presetName);
+    if (matchedSched?.curatedMenu) {
+      setTitle(draft.title);
+      setAnnouncement(draft.announcement);
+      setUseTimeWindow(draft.useTimeWindow);
+      setOrderStartLocal(draft.orderStartLocal);
+      setOrderEndLocal(draft.orderEndLocal);
+      setAllowCustomItem(draft.allowCustomItem);
+      setAllowNote(draft.allowNote);
+      setCustomOptionGroups(draft.customOptionGroups);
+    }
+  };
+
+  const handleSelectTargetCategory = (nextCat: Category) => {
+    setCategory(nextCat);
+    const firstRest = (menuPayload?.restaurants || []).find(
+      (r) => r.category === nextCat,
+    );
+    handleSelectTargetRestaurant(firstRest?.id || '');
+  };
+
+  // Fetch presets whenever restaurantId changes
   useEffect(() => {
+    if (!restaurantId) return;
     let active = true;
     fetchCuratedPresets(restaurantId).then((res) => {
       if (!active) return;
       setPresetsLoading(false);
       if (!res.ok && res.error) {
         setPresetsError(res.error);
+      } else {
+        setPresetsError('');
       }
     });
     return () => {
@@ -263,7 +388,6 @@ function CuratedMenuEditorModalContent({
     };
   }, []);
 
-  // Grouped menu items filtered by search
   const groupedItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
     const map: Record<string, MenuItem[]> = {};
@@ -288,11 +412,8 @@ function CuratedMenuEditorModalContent({
   const toggleItem = (itemId: string) => {
     setSelectedItemIds((prev) => {
       const next = new Set(prev);
-      if (next.has(itemId)) {
-        next.delete(itemId);
-      } else {
-        next.add(itemId);
-      }
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
       return next;
     });
   };
@@ -302,11 +423,8 @@ function CuratedMenuEditorModalContent({
     const allSelected = ids.every((id) => selectedItemIds.has(id));
     setSelectedItemIds((prev) => {
       const next = new Set(prev);
-      if (allSelected) {
-        ids.forEach((id) => next.delete(id));
-      } else {
-        ids.forEach((id) => next.add(id));
-      }
+      if (allSelected) ids.forEach((id) => next.delete(id));
+      else ids.forEach((id) => next.add(id));
       return next;
     });
   };
@@ -332,7 +450,7 @@ function CuratedMenuEditorModalContent({
       const exists = currentAllowed.includes(portionName);
       let nextAllowed: string[];
       if (exists) {
-        if (currentAllowed.length <= 1) return prev; // 至少保留 1 項份量
+        if (currentAllowed.length <= 1) return prev;
         nextAllowed = currentAllowed.filter((n) => n !== portionName);
       } else {
         nextAllowed = allPortions.filter(
@@ -369,7 +487,7 @@ function CuratedMenuEditorModalContent({
       const exists = currentAllowed.includes(flavorName);
       let nextAllowed: string[];
       if (exists) {
-        if (currentAllowed.length <= 1) return prev; // 至少保留 1 種口味
+        if (currentAllowed.length <= 1) return prev;
         nextAllowed = currentAllowed.filter((n) => n !== flavorName);
       } else {
         nextAllowed = allFlavors.filter(
@@ -410,7 +528,7 @@ function CuratedMenuEditorModalContent({
     setter((prev) => {
       const next = new Set(prev);
       if (next.has(val)) {
-        if (next.size <= 1) return prev; // 至少保留 1 項
+        if (next.size <= 1) return prev;
         next.delete(val);
       } else {
         next.add(val);
@@ -419,18 +537,11 @@ function CuratedMenuEditorModalContent({
     });
   };
 
-  // Custom option group CRUD
   const addCustomGroup = () => {
     const id = 'cg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     setCustomOptionGroups((prev) => [
       ...prev,
-      {
-        id,
-        name: '',
-        type: 'single',
-        required: false,
-        options: [],
-      },
+      { id, name: '', type: 'single', required: false, options: [] },
     ]);
   };
 
@@ -454,7 +565,6 @@ function CuratedMenuEditorModalContent({
     const parsedPrice = draft.price.trim() === '' ? 0 : Number(draft.price);
     const price = Number.isNaN(parsedPrice) || parsedPrice < 0 ? 0 : parsedPrice;
 
-    // 支援逗號或頓號批次輸入多個選項（例如：紅茶, 綠茶, 無糖青茶）
     const parts = rawName
       .split(/[,，、]/)
       .map((s) => s.trim())
@@ -488,7 +598,31 @@ function CuratedMenuEditorModalContent({
     );
   };
 
+  const applyQuickWindowPreset = (
+    presetType: 'prevDay17' | 'targetDay1030' | 'plus2Hours',
+  ) => {
+    setUseTimeWindow(true);
+    const nowIso = new Date().toISOString();
+    const nowLocal = isoToDateTimeLocalInput(nowIso);
+    if (presetType === 'prevDay17') {
+      const prevDay = shiftDateString(targetDate, -1);
+      setOrderStartLocal(nowLocal);
+      setOrderEndLocal(`${prevDay}T17:00`);
+    } else if (presetType === 'targetDay1030') {
+      setOrderStartLocal(nowLocal);
+      setOrderEndLocal(`${targetDate}T10:30`);
+    } else {
+      const twoHoursLater = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+      setOrderStartLocal(nowLocal);
+      setOrderEndLocal(isoToDateTimeLocalInput(twoHoursLater));
+    }
+  };
+
   const buildConfigPayload = (): CuratedMenuConfig | null => {
+    if (!restaurantId) {
+      addToast('error', '請先選擇餐廳');
+      return null;
+    }
     const validItemIdSet = new Set(restaurantItems.map((i) => String(i.id)));
     const allowedItemIds = Array.from(selectedItemIds).filter((id) =>
       validItemIdSet.has(id),
@@ -498,7 +632,24 @@ function CuratedMenuEditorModalContent({
       return null;
     }
 
-    // 清理未勾選餐點的 itemRules
+    // 驗證時間區間
+    let orderStartAt: string | undefined;
+    let orderEndAt: string | undefined;
+    if (useTimeWindow) {
+      const sIso = dateTimeLocalInputToIso(orderStartLocal);
+      const eIso = dateTimeLocalInputToIso(orderEndLocal);
+      if (!sIso && !eIso) {
+        addToast('error', '已開啟訂餐時間區間，請至少設定開始時間或截止時間');
+        return null;
+      }
+      if (sIso && eIso && Date.parse(eIso) <= Date.parse(sIso)) {
+        addToast('error', '截止時間必須晚於開放開始時間');
+        return null;
+      }
+      if (sIso) orderStartAt = sIso;
+      if (eIso) orderEndAt = eIso;
+    }
+
     const cleanedRules: Record<string, CuratedItemRule> = {};
     for (const id of allowedItemIds) {
       const rule = itemRules[id];
@@ -533,7 +684,6 @@ function CuratedMenuEditorModalContent({
       }
     }
 
-    // 驗證並整理臨時特製選項群組
     const cleanedGroups: CuratedCustomOptionGroup[] = [];
     for (const g of customOptionGroups) {
       const cleanName = g.name.trim();
@@ -567,6 +717,8 @@ function CuratedMenuEditorModalContent({
     };
     if (title.trim()) config.title = title.trim();
     if (announcement.trim()) config.announcement = announcement.trim();
+    if (orderStartAt) config.orderStartAt = orderStartAt;
+    if (orderEndAt) config.orderEndAt = orderEndAt;
     if (Object.keys(cleanedRules).length > 0) config.itemRules = cleanedRules;
     if (allowedExtraIds !== undefined) config.allowedExtraIds = allowedExtraIds;
     if (allowedSweetness) config.allowedSweetness = allowedSweetness;
@@ -581,12 +733,19 @@ function CuratedMenuEditorModalContent({
     const config = buildConfigPayload();
     if (!config) return;
     setSaving(true);
-    const res = await updateCategoryCuratedMenu(category, restaurantId, config);
+    const res = await updateCategoryCuratedMenu(
+      category,
+      restaurantId,
+      config,
+      targetDate,
+    );
     setSaving(false);
     if (res.ok) {
+      const dateTag =
+        targetDate !== todayStr ? `（目標訂餐日 ${formatDateWithWeekday(targetDate)}）` : '';
       addToast(
         'success',
-        `已啟用特製菜單（開放 ${config.allowedItemIds.length} 項餐點）`,
+        `已啟用特製菜單${dateTag}，開放 ${config.allowedItemIds.length} 項餐點`,
       );
       onClose();
     } else {
@@ -596,13 +755,30 @@ function CuratedMenuEditorModalContent({
 
   const handleRestoreFullMenu = async () => {
     setSaving(true);
-    const res = await updateCategoryCuratedMenu(category, restaurantId, null);
+    const res = await updateCategoryCuratedMenu(
+      category,
+      restaurantId,
+      null,
+      targetDate,
+    );
     setSaving(false);
     if (res.ok) {
       addToast('success', '已恢復此餐廳完整菜單（仍維持餐廳鎖定）');
       onClose();
     } else {
       addToast('error', res.error || '恢復完整菜單失敗');
+    }
+  };
+
+  const handleCancelScheduledLock = async () => {
+    setSaving(true);
+    const res = await deleteScheduledCuratedMenu(targetDate, category);
+    setSaving(false);
+    if (res.ok) {
+      addToast('success', `已取消 ${formatDateWithWeekday(targetDate)}「${category}」預約特製菜單`);
+      onClose();
+    } else {
+      addToast('error', res.error || '取消預約失敗');
     }
   };
 
@@ -624,7 +800,7 @@ function CuratedMenuEditorModalContent({
     setAllowNote(hydrated.allowNote);
     setCustomOptionGroups(hydrated.customOptionGroups);
     setAppliedPresetName(preset.name);
-    addToast('info', `已載入範本「${preset.name}」，確認後點擊套用即可生效`);
+    addToast('info', `已載入範本「${preset.name}」，確認時間與品項後點擊套用即可`);
   };
 
   const handleSavePreset = async () => {
@@ -635,15 +811,20 @@ function CuratedMenuEditorModalContent({
     }
     const config = buildConfigPayload();
     if (!config) return;
+    // 範本不保存一次性日期時間區間，避免日後套用時直接顯示已截止
     const {
       updatedBy: _u,
       updatedAt: _t,
       presetName: _p,
+      orderStartAt: _s,
+      orderEndAt: _e,
       ...presetConfig
     } = config;
     void _u;
     void _t;
     void _p;
+    void _s;
+    void _e;
 
     setSavingPreset(true);
     const res = await saveCuratedPreset({
@@ -653,7 +834,7 @@ function CuratedMenuEditorModalContent({
     });
     setSavingPreset(false);
     if (res.ok) {
-      addToast('success', `已儲存範本「${name}」`);
+      addToast('success', `已儲存範本「${name}」（時間區間不寫入範本）`);
       setAppliedPresetName(name);
       setNewPresetName('');
       setShowSavePreset(false);
@@ -673,6 +854,7 @@ function CuratedMenuEditorModalContent({
 
   const selectedCount = selectedItemIds.size;
   const totalCount = restaurantItems.length;
+  const isFutureTarget = targetDate > todayStr;
 
   return (
     <dialog
@@ -688,10 +870,11 @@ function CuratedMenuEditorModalContent({
           <div style={{ minWidth: 0 }}>
             <h2 id={titleId} className="modal-title flex items-center gap-2">
               <SlidersHorizontal size={18} strokeWidth={1.75} style={{ color: 'var(--primary)' }} />
-              設定特製菜單
+              {allowPickTarget ? '建立預約／限時特製菜單' : '設定特製菜單'}
             </h2>
             <p className="caption modal-subtitle">
-              {restaurant?.name || restaurantId}（{category}）· 僅開放勾選的餐點與規格供全員點餐
+              {restaurant?.name || '請選擇餐廳'}（{category}）· 目標訂餐日{' '}
+              <span className="mono">{formatDateWithWeekday(targetDate)}</span>
             </p>
           </div>
           <button
@@ -706,17 +889,167 @@ function CuratedMenuEditorModalContent({
 
         {/* Scrollable Body */}
         <div className="curated-editor-body">
-          {/* 1. Presets Bar */}
+          {/* 0. Target Date / Category / Restaurant Picker (when creating scheduled menu) */}
+          {allowPickTarget && (
+            <section className="curated-section">
+              <div className="caption mb-2 font-semibold" style={{ color: 'var(--text-primary)' }}>
+                預約目標設定（目標日訂餐彙總與日常午餐完全獨立）
+              </div>
+              <div className="flex gap-2 flex-wrap">
+                <div style={{ flex: '1 1 150px' }}>
+                  <label className="label mb-1" style={{ display: 'block' }}>
+                    預計訂餐／叫餐日 *
+                  </label>
+                  <input
+                    type="date"
+                    min={todayStr}
+                    value={targetDate}
+                    onChange={(e) => setTargetDate(e.target.value || todayStr)}
+                    className="mono"
+                  />
+                </div>
+                <div style={{ flex: '0 0 110px' }}>
+                  <label className="label mb-1" style={{ display: 'block' }}>
+                    分類 *
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) =>
+                      handleSelectTargetCategory(e.target.value as Category)
+                    }
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div style={{ flex: '2 1 180px' }}>
+                  <label className="label mb-1" style={{ display: 'block' }}>
+                    指定餐廳 *
+                  </label>
+                  <select
+                    value={restaurantId}
+                    onChange={(e) => handleSelectTargetRestaurant(e.target.value)}
+                  >
+                    {restaurantsInCategory.length === 0 && (
+                      <option value="">此分類尚無上架餐廳</option>
+                    )}
+                    {restaurantsInCategory.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              {isFutureTarget && (
+                <div className="label mt-2" style={{ color: 'var(--primary)' }}>
+                  將建立於 {targetDate}（不影響今日 {todayStr} 的日常點餐）；同事點擊頂部預約入口即可提前點餐，所有訂單自動彙總至 {targetDate}。
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 1. Order Time Window Section */}
+          <section className="curated-section">
+            <div className="flex justify-between items-center gap-2 flex-wrap mb-2">
+              <label
+                className="curated-toggle-row"
+                style={{ fontWeight: 600, fontSize: 13 }}
+              >
+                <input
+                  type="checkbox"
+                  checked={useTimeWindow}
+                  onChange={(e) => setUseTimeWindow(e.target.checked)}
+                />
+                <CalendarClock
+                  size={15}
+                  strokeWidth={1.75}
+                  style={{ color: 'var(--primary)' }}
+                />
+                <span>限定點餐時間區間</span>
+              </label>
+
+              {useTimeWindow && (
+                <div className="flex gap-1 flex-wrap">
+                  {isFutureTarget && (
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      onClick={() => applyQuickWindowPreset('prevDay17')}
+                    >
+                      前一天 17:00 截止
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="chip-btn"
+                    onClick={() => applyQuickWindowPreset('targetDay1030')}
+                  >
+                    目標日 10:30 截止
+                  </button>
+                  <button
+                    type="button"
+                    className="chip-btn"
+                    onClick={() => applyQuickWindowPreset('plus2Hours')}
+                  >
+                    2 小時後截止
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {useTimeWindow ? (
+              <div className="flex flex-col gap-2">
+                <div className="flex gap-3 flex-wrap">
+                  <div style={{ flex: '1 1 210px' }}>
+                    <label className="label mb-1" style={{ display: 'block' }}>
+                      開放開始時間（留空＝立即開放）
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={orderStartLocal}
+                      onChange={(e) => setOrderStartLocal(e.target.value)}
+                      className="mono"
+                    />
+                  </div>
+                  <div style={{ flex: '1 1 210px' }}>
+                    <label className="label mb-1" style={{ display: 'block' }}>
+                      點餐截止時間（留空＝手動解除前皆可點）
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={orderEndLocal}
+                      onChange={(e) => setOrderEndLocal(e.target.value)}
+                      className="mono"
+                    />
+                  </div>
+                </div>
+                <div className="label">
+                  未開始前同事可預覽菜單但不可送單；超過截止時間自動鎖單（可隨時回來延長截止時間重開）。
+                </div>
+              </div>
+            ) : (
+              <div className="label">
+                未開啟時間區間限制：啟用特製菜單後立即開放，直到手動解除鎖定或確認收單為止。
+              </div>
+            )}
+          </section>
+
+          {/* 2. Presets Bar */}
           <section className="curated-section">
             <div className="flex justify-between items-center gap-2 flex-wrap mb-2">
               <div className="caption flex items-center gap-1" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
                 <Bookmark size={14} strokeWidth={1.75} style={{ color: 'var(--primary)' }} />
-                常用範本（{restaurant?.name}）
+                常用範本（{restaurant?.name || '-'}）
                 {presetsLoading && <Loader2 size={12} className="animate-spin" />}
               </div>
               <button
                 type="button"
                 className="chip-btn"
+                disabled={!restaurantId}
                 onClick={() => setShowSavePreset((v) => !v)}
               >
                 <Save size={12} strokeWidth={1.75} />
@@ -796,7 +1129,7 @@ function CuratedMenuEditorModalContent({
             )}
           </section>
 
-          {/* 2. Title, Announcement & Switches */}
+          {/* 3. Title, Announcement & Switches */}
           <section className="curated-section">
             <div className="caption mb-2" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
               公告與點餐規則
@@ -810,7 +1143,7 @@ function CuratedMenuEditorModalContent({
               />
               <textarea
                 rows={2}
-                placeholder="公告／點餐說明（選填，例如：廠商會議招待，僅開放以下便當，不另加點）"
+                placeholder="公告／點餐說明（選填，例如：12/17 部門會議便當，請於 12/16 17:00 前完成預訂）"
                 value={announcement}
                 onChange={(e) => setAnnouncement(e.target.value)}
                 style={{ resize: 'vertical' }}
@@ -836,7 +1169,7 @@ function CuratedMenuEditorModalContent({
             </div>
           </section>
 
-          {/* 3. Select Allowed Menu Items & Per-item Portion/Flavor rules */}
+          {/* 4. Select Allowed Menu Items & Per-item Portion/Flavor rules */}
           <section className="curated-section">
             <div className="flex justify-between items-center gap-2 flex-wrap mb-2">
               <div className="caption flex items-center gap-2" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
@@ -1051,7 +1384,7 @@ function CuratedMenuEditorModalContent({
             </div>
           </section>
 
-          {/* 4. Restaurant Extras Restriction */}
+          {/* 5. Restaurant Extras Restriction */}
           {restaurantExtras.length > 0 && (
             <section className="curated-section">
               <div className="flex justify-between items-center gap-2 flex-wrap mb-2">
@@ -1144,7 +1477,7 @@ function CuratedMenuEditorModalContent({
             </section>
           )}
 
-          {/* 5. Drink Sweetness / Ice Restriction */}
+          {/* 6. Drink Sweetness / Ice Restriction */}
           {hasDrinkEligibleItem && (
             <section className="curated-section">
               <div className="caption mb-2" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
@@ -1197,7 +1530,7 @@ function CuratedMenuEditorModalContent({
             </section>
           )}
 
-          {/* 6. Custom Temporary Option Groups */}
+          {/* 7. Custom Temporary Option Groups */}
           <section className="curated-section">
             <div className="flex justify-between items-center gap-2 flex-wrap mb-2">
               <div>
@@ -1285,10 +1618,7 @@ function CuratedMenuEditorModalContent({
                       {group.options.length > 0 && (
                         <div className="flex gap-2 flex-wrap mb-2">
                           {group.options.map((opt) => (
-                            <span
-                              key={opt.name}
-                              className="curated-opt-tag"
-                            >
+                            <span key={opt.name} className="curated-opt-tag">
                               <span>
                                 {opt.name}
                                 {opt.price && opt.price > 0 ? ` +$${opt.price}` : ''}
@@ -1373,8 +1703,8 @@ function CuratedMenuEditorModalContent({
 
         {/* Sticky Footer */}
         <div className="curated-editor-footer">
-          <div className="flex items-center gap-2">
-            {existingCurated && (
+          <div className="flex items-center gap-2 flex-wrap">
+            {existingCurated && !isFutureTarget && (
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -1384,6 +1714,18 @@ function CuratedMenuEditorModalContent({
               >
                 <RotateCcw size={14} strokeWidth={1.75} />
                 恢復完整菜單
+              </button>
+            )}
+            {existingCurated && isFutureTarget && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ color: 'var(--error)' }}
+                disabled={saving}
+                onClick={() => void handleCancelScheduledLock()}
+              >
+                <Trash2 size={14} strokeWidth={1.75} />
+                取消此預約活動
               </button>
             )}
           </div>
@@ -1399,11 +1741,13 @@ function CuratedMenuEditorModalContent({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={saving || selectedCount === 0}
+              disabled={saving || selectedCount === 0 || !restaurantId}
               onClick={() => void handleApply()}
             >
               {saving && <Loader2 size={15} className="animate-spin" />}
-              套用特製菜單（{selectedCount} 項）
+              {isFutureTarget
+                ? `建立 ${formatDateWithWeekday(targetDate)} 預約菜單（${selectedCount} 項）`
+                : `套用特製菜單（${selectedCount} 項）`}
             </button>
           </div>
         </div>

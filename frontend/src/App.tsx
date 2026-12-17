@@ -15,6 +15,7 @@ import { OrderingSkeleton, SummarySkeleton } from './components/common/Skeleton'
 
 // Ordering
 import EmployeeSelector from './components/ordering/EmployeeSelector';
+import ScheduledCuratedBar from './components/ordering/ScheduledCuratedBar';
 import CategoryTabs from './components/ordering/CategoryTabs';
 import RestaurantGrid from './components/ordering/RestaurantGrid';
 import MenuItemGrid from './components/ordering/MenuItemGrid';
@@ -111,6 +112,9 @@ function App() {
 
           {/* Employee Selector + Balance + Deposit + Quick Orders */}
           <EmployeeSelector />
+
+          {/* Scheduled / Time-Windowed Curated Menus & Non-Today Date Context */}
+          <ScheduledCuratedBar />
 
           {/* Category → Restaurant → Menu → Customizer */}
           <div className="card flex flex-col gap-5">

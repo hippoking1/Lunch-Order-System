@@ -12,6 +12,10 @@ import {
   calculateCuratedOptionsResult,
   sanitizeSelectionForCuratedMenu,
   validateCuratedOrderSubmission,
+  evaluateCuratedOrderWindow,
+  isoToDateTimeLocalInput,
+  dateTimeLocalInputToIso,
+  formatDateWithWeekday,
 } from '../curatedMenu.ts';
 import type {
   CuratedMenuConfig,
@@ -309,4 +313,85 @@ test('validateCuratedOrderSubmission 確實攔截自填餐點、缺漏必選群�
     selectedCuratedOptions: { grp_drink: ['拿鐵'], grp_req: ['飯少'] },
   });
   assert.equal(validOrder.ok, true);
+});
+
+test('evaluateCuratedOrderWindow 正確判定未開始、開放中、已截止與無時間限制狀態', () => {
+  const noWindow = evaluateCuratedOrderWindow(baseCurated, Date.parse('2026-12-15T10:00:00+08:00'));
+  assert.equal(noWindow.status, 'always');
+  assert.equal(noWindow.canOrder, true);
+  assert.equal(noWindow.hasWindow, false);
+
+  const timedMenu: CuratedMenuConfig = {
+    ...baseCurated,
+    orderStartAt: '2026-12-14T14:00:00+08:00',
+    orderEndAt: '2026-12-16T17:00:00+08:00',
+  };
+
+  const upcoming = evaluateCuratedOrderWindow(timedMenu, Date.parse('2026-12-14T12:00:00+08:00'));
+  assert.equal(upcoming.status, 'upcoming');
+  assert.equal(upcoming.canOrder, false);
+  assert.match(upcoming.countdownText, /距開放/);
+
+  const open = evaluateCuratedOrderWindow(timedMenu, Date.parse('2026-12-15T12:00:00+08:00'));
+  assert.equal(open.status, 'open');
+  assert.equal(open.canOrder, true);
+  assert.match(open.countdownText, /剩餘/);
+
+  const closed = evaluateCuratedOrderWindow(timedMenu, Date.parse('2026-12-16T17:00:01+08:00'));
+  assert.equal(closed.status, 'closed');
+  assert.equal(closed.canOrder, false);
+  assert.equal(closed.countdownText, '已截止');
+});
+
+test('validateCuratedOrderSubmission 嚴格依訂餐時間區間攔截未開始與已截止送單', () => {
+  const timedMenu: CuratedMenuConfig = {
+    ...baseCurated,
+    orderStartAt: '2026-12-14T14:00:00+08:00',
+    orderEndAt: '2026-12-16T17:00:00+08:00',
+  };
+  const commonParams = {
+    item: sampleItems[0],
+    restaurant: sampleRestaurant,
+    restaurantExtras: sampleExtras,
+    curatedMenu: timedMenu,
+    isDrink: false,
+    selectedPortion: '大份',
+    selectedFlavors: ['原味'],
+    selectedExtras: ['ex_1'],
+    selectedSingleExtras: { 套餐: 'sg_1' },
+    sweetness: '',
+    ice: '',
+    selectedCuratedOptions: { grp_drink: ['紅茶'] },
+  };
+
+  const beforeStart = validateCuratedOrderSubmission({
+    ...commonParams,
+    nowMs: Date.parse('2026-12-14T13:59:59+08:00'),
+  });
+  assert.equal(beforeStart.ok, false);
+  assert.match(beforeStart.error, /尚未開放/);
+
+  const inside = validateCuratedOrderSubmission({
+    ...commonParams,
+    nowMs: Date.parse('2026-12-15T10:00:00+08:00'),
+  });
+  assert.equal(inside.ok, true);
+
+  const afterEnd = validateCuratedOrderSubmission({
+    ...commonParams,
+    nowMs: Date.parse('2026-12-16T17:00:01+08:00'),
+  });
+  assert.equal(afterEnd.ok, false);
+  assert.match(afterEnd.error, /截止/);
+});
+
+test('時間輸入與星期格式化工具對非法值安全降級', () => {
+  assert.equal(isoToDateTimeLocalInput(''), '');
+  assert.equal(isoToDateTimeLocalInput('not-a-date'), '');
+  assert.equal(dateTimeLocalInputToIso(''), '');
+  assert.equal(dateTimeLocalInputToIso('invalid'), '');
+  const iso = dateTimeLocalInputToIso('2026-12-17T10:30');
+  assert.ok(iso.endsWith('Z'));
+  assert.equal(isoToDateTimeLocalInput(iso), '2026-12-17T10:30');
+  assert.equal(formatDateWithWeekday('2026-12-17'), '12/17 (四)');
 });

@@ -2113,3 +2113,45 @@ dialog.native-modal.curated-editor-modal[open] {
     padding-right: 14px;
   }
 }
+
+/* ═══════════════════════════════════════════
+   SCHEDULED / TIME-WINDOWED CURATED BAR
+   ═══════════════════════════════════════════ */
+.date-context-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--primary-muted);
+  border: 1px solid color-mix(in srgb, var(--primary) 42%, transparent);
+}
+
+.scheduled-bar {
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+}
+
+.scheduled-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--divider-strong);
+  background: var(--bg-secondary);
+  transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out);
+}
+
+.scheduled-card.active {
+  border-color: var(--primary);
+  background: var(--primary-muted);
+}
+
+.scheduled-card.closed {
+  opacity: 0.78;
+}

@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef } from 'react';
 import classNames from 'classnames';
-import { Loader2, Plus, Minus, Send, X, AlertTriangle, Check } from 'lucide-react';
+import { Loader2, Plus, Minus, Send, X, AlertTriangle, Check, Clock } from 'lucide-react';
 import {
   useStore,
   getFreeExtrasCount,
@@ -9,12 +9,14 @@ import {
 } from '../../store';
 import { useToast } from '../../hooks/useToast';
 import { useIsDesktop } from '../../hooks/useMediaQuery';
+import { useNowTick } from '../../hooks/useNowTick';
 import {
   getActiveCuratedMenu,
   getEffectiveItemPortions,
   getEffectiveItemFlavors,
   filterCuratedExtras,
   getEffectiveDrinkOptions,
+  evaluateCuratedOrderWindow,
 } from '../../utils/curatedMenu';
 import { resolveVisibleOptionGroups } from '../../utils/optionGroups';
 
@@ -33,6 +35,15 @@ export default function ItemCustomizer() {
         store.selectedRestaurant,
       ),
     [store.locks, store.selectedCategory, store.selectedRestaurant],
+  );
+
+  const hasCuratedWindow = Boolean(
+    activeCuratedMenu?.orderStartAt || activeCuratedMenu?.orderEndAt,
+  );
+  const nowMs = useNowTick(hasCuratedWindow, 15_000);
+  const orderWindow = useMemo(
+    () => evaluateCuratedOrderWindow(activeCuratedMenu, nowMs),
+    [activeCuratedMenu, nowMs],
   );
 
   const portions = useMemo(
@@ -182,6 +193,10 @@ export default function ItemCustomizer() {
   };
 
   const handleSubmit = async () => {
+    if (!orderWindow.canOrder) {
+      addToast('error', orderWindow.statusLabel || '目前不在開放點餐時間區間內');
+      return;
+    }
     if (!store.selectedEmployee.trim()) {
       handleClose();
       addToast('error', '請先在上方選擇訂餐人姓名');
@@ -626,6 +641,31 @@ export default function ItemCustomizer() {
         </div>
       )}
 
+      {/* Curated order window lock notice */}
+      {!orderWindow.canOrder && (
+        <div
+          className="flex items-center gap-2 caption"
+          style={{
+            padding: '10px 12px',
+            borderRadius: 'var(--radius-sm)',
+            background:
+              orderWindow.status === 'closed'
+                ? 'var(--error-muted)'
+                : 'var(--warning-muted)',
+            color:
+              orderWindow.status === 'closed'
+                ? 'var(--error)'
+                : 'var(--warning)',
+          }}
+        >
+          <Clock size={16} strokeWidth={1.75} style={{ flexShrink: 0 }} />
+          <span>
+            <b>{orderWindow.status === 'closed' ? '點餐已截止：' : '尚未開放點餐：'}</b>
+            {orderWindow.statusLabel}（目前僅供預覽餐點規格）
+          </span>
+        </div>
+      )}
+
       {/* Balance insufficient warning (only when balance feature is enabled & checked) */}
       {isBalanceShort && (
         <div
@@ -682,15 +722,23 @@ export default function ItemCustomizer() {
         <button
           type="button"
           className="btn btn-primary"
-          disabled={store.loading}
+          disabled={store.loading || !orderWindow.canOrder}
           onClick={handleSubmit}
         >
           {store.loading ? (
             <Loader2 className="animate-spin" size={16} strokeWidth={1.5} />
+          ) : !orderWindow.canOrder ? (
+            <Clock size={16} strokeWidth={1.75} />
           ) : (
             <Send size={16} strokeWidth={1.5} />
           )}
-          {trimmedEmp ? `以 ${trimmedEmp} 送出` : '確認送出'}
+          {!orderWindow.canOrder
+            ? orderWindow.status === 'closed'
+              ? '點餐已截止'
+              : '尚未開放點餐'
+            : trimmedEmp
+              ? `以 ${trimmedEmp} 送出`
+              : '確認送出'}
         </button>
       </div>
     </div>

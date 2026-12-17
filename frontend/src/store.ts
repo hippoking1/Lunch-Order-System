@@ -36,6 +36,7 @@ import {
   loadCatalogWithCache,
   filterActiveMenuForDate,
   subscribeDailyRealtime,
+  subscribeScheduledCuratedMenus,
   fetchDailyStateOnce,
   getEmployeeInfoApi,
   getUserRoleApi,
@@ -90,6 +91,7 @@ import type {
   Restaurant,
   RestaurantOrderingMode,
   RestaurantTelephone,
+  ScheduledCuratedMenu,
   SpecialPrice,
 } from './types';
 
@@ -254,6 +256,7 @@ interface AppState {
   summary: OrderRecord[];
   confirmations: Record<string, Confirmation>;
   locks: Record<string, LockRecord>;
+  scheduledCuratedMenus: ScheduledCuratedMenu[];
   menuPayload: MenuPayload | null;
   balance: number | null;
 
@@ -349,7 +352,18 @@ interface AppState {
     category: string,
     restaurantId: string,
     curatedMenu: CuratedMenuConfig | null,
+    targetDate?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
+  deleteScheduledCuratedMenu: (
+    targetDate: string,
+    category: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  openScheduledCuratedMenu: (
+    targetDate: string,
+    category: string,
+    restaurantId: string,
+  ) => Promise<void>;
+  returnToToday: () => Promise<void>;
   fetchCuratedPresets: (restaurantId: string) => Promise<{
     ok: boolean;
     presets: CuratedMenuPreset[];
@@ -524,6 +538,7 @@ function saveDrinkPref(employee: string, pref: DrinkPref): void {
 
 let activeDailyUnsubscribe: Unsubscribe | null = null;
 let activeSubscribedDate = '';
+let activeScheduledUnsubscribe: Unsubscribe | null = null;
 
 // ── Store ─────────────────────────────────────────────
 
@@ -574,6 +589,7 @@ export const useStore = create<AppState>((set, get) => {
     summary: [],
     confirmations: {},
     locks: {},
+    scheduledCuratedMenus: [],
     menuPayload: null,
     balance: null,
 
@@ -747,6 +763,20 @@ export const useStore = create<AppState>((set, get) => {
             },
           });
         }
+
+        // 建立全域預約／限時特製菜單監聽（以今日起算，涵蓋今日限時與未來預購活動）
+        if (!activeScheduledUnsubscribe) {
+          const todayStr = getTodayDateString();
+          activeScheduledUnsubscribe = subscribeScheduledCuratedMenus(
+            todayStr,
+            (scheduledCuratedMenus) => {
+              set({ scheduledCuratedMenus });
+            },
+            (err) => {
+              console.error('[subscribeScheduledCuratedMenus] error:', err);
+            },
+          );
+        }
       } catch (err) {
         console.error('[init] failed:', err);
         set({ initialized: true, loading: false });
@@ -758,6 +788,10 @@ export const useStore = create<AppState>((set, get) => {
         activeDailyUnsubscribe();
         activeDailyUnsubscribe = null;
         activeSubscribedDate = '';
+      }
+      if (activeScheduledUnsubscribe) {
+        activeScheduledUnsubscribe();
+        activeScheduledUnsubscribe = null;
       }
     },
 
@@ -1438,11 +1472,16 @@ export const useStore = create<AppState>((set, get) => {
       }
     },
 
-    updateCategoryCuratedMenu: async (category, restaurantId, curatedMenu) => {
+    updateCategoryCuratedMenu: async (
+      category,
+      restaurantId,
+      curatedMenu,
+      targetDate,
+    ) => {
       set({ loading: true });
       try {
         await updateLockCuratedMenuApi(
-          get().date,
+          targetDate || get().date,
           category,
           restaurantId,
           curatedMenu,
@@ -1457,6 +1496,66 @@ export const useStore = create<AppState>((set, get) => {
           error: e instanceof Error ? e.message : String(e),
         };
       }
+    },
+
+    deleteScheduledCuratedMenu: async (targetDate, category) => {
+      set({ loading: true });
+      try {
+        await unlockCategoryApi(targetDate, category);
+        const state = get();
+        if (state.date === targetDate && state.selectedCategory === category) {
+          set({
+            loading: false,
+            selectedRestaurant: '',
+            selectedItem: null,
+            selectedCuratedOptions: {},
+          });
+        } else {
+          set({ loading: false });
+        }
+        return { ok: true };
+      } catch (e: unknown) {
+        set({ loading: false });
+        return {
+          ok: false,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
+    },
+
+    openScheduledCuratedMenu: async (targetDate, category, restaurantId) => {
+      if (get().date !== targetDate) {
+        await get().init(targetDate);
+      }
+      set({
+        activeTab: 'order',
+        selectedCategory: category,
+        selectedRestaurant: restaurantId,
+        selectedItem: null,
+        selectedCuratedOptions: {},
+        customItemName: '',
+        customItemPrice: '',
+        quantity: 1,
+      });
+      const emp = get().selectedEmployee.trim();
+      if (emp && restaurantId && get().employees.includes(emp)) {
+        void get().fetchFrequentOrders(emp, restaurantId);
+      }
+    },
+
+    returnToToday: async () => {
+      const today = getTodayDateString();
+      if (get().date !== today) {
+        await get().init(today);
+      }
+      const locks = get().locks || {};
+      const cat = get().selectedCategory || '正餐';
+      const lockedRestId = locks[cat]?.restaurantId || '';
+      set({
+        selectedRestaurant: lockedRestId,
+        selectedItem: null,
+        selectedCuratedOptions: {},
+      });
     },
 
     fetchCuratedPresets: async (restaurantId) => {

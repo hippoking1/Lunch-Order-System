@@ -41,6 +41,7 @@ import type {
   Restaurant,
   RestaurantOrderingMode,
   RestaurantTelephone,
+  ScheduledCuratedMenu,
   SpecialPrice,
 } from '../types';
 
@@ -757,6 +758,56 @@ export function subscribeDailyRealtime(
     unsubConfs();
     unsubLocks();
   };
+}
+
+/**
+ * 監聽「今日與未來日期」所有已啟用的預約／限時特製菜單（單一欄位索引 date >= todayStr，零複合索引）
+ */
+export function subscribeScheduledCuratedMenus(
+  todayStr: string,
+  onUpdate: (items: ScheduledCuratedMenu[]) => void,
+  onError?: (err: Error) => void,
+): Unsubscribe {
+  return onSnapshot(
+    query(collection(db, 'categoryLocks'), where('date', '>=', todayStr)),
+    (snap) => {
+      const list: ScheduledCuratedMenu[] = [];
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        const curated = data.curatedMenu as CuratedMenuConfig | null | undefined;
+        const docDate = String(data.date || '');
+        const category = String(data.category || '');
+        const restaurantId = String(data.restaurantId || '');
+        if (!docDate || !category || !restaurantId || !curated?.enabled) return;
+
+        const isFutureDate = docDate > todayStr;
+        const hasTimeWindow = Boolean(
+          curated.orderStartAt?.trim() || curated.orderEndAt?.trim(),
+        );
+        if (!isFutureDate && !hasTimeWindow) return;
+
+        list.push({
+          date: docDate,
+          category,
+          restaurantId,
+          lockedBy: String(data.lockedBy || ''),
+          lockedAt: String(data.lockedAt || ''),
+          curatedMenu: curated,
+        });
+      });
+
+      list.sort((a, b) => {
+        if (a.date !== b.date) return a.date.localeCompare(b.date);
+        const aEnd = a.curatedMenu.orderEndAt || '9999';
+        const bEnd = b.curatedMenu.orderEndAt || '9999';
+        if (aEnd !== bEnd) return aEnd.localeCompare(bEnd);
+        return a.category.localeCompare(b.category, 'zh-Hant');
+      });
+
+      onUpdate(list);
+    },
+    (err) => onError?.(err),
+  );
 }
 
 export async function fetchDailyStateOnce(dateStr: string): Promise<{

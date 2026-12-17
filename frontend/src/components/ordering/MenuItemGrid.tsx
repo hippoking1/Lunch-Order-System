@@ -11,14 +11,17 @@ import {
   SlidersHorizontal,
   ExternalLink,
   Users,
+  Clock,
 } from 'lucide-react';
 import { useStore, isDrinkItem } from '../../store';
 import { useToast } from '../../hooks/useToast';
+import { useNowTick } from '../../hooks/useNowTick';
 import {
   getActiveCuratedMenu,
   filterCuratedMenuItems,
   filterFrequentOrdersForCuratedMenu,
   getDisplayPriceForCuratedItem,
+  evaluateCuratedOrderWindow,
 } from '../../utils/curatedMenu';
 import CuratedMenuEditorModal from './CuratedMenuEditorModal';
 import type { MenuItem, FrequentOrderEntry } from '../../types';
@@ -80,6 +83,15 @@ export default function MenuItemGrid() {
   const activeCuratedMenu = useMemo(
     () => getActiveCuratedMenu(locks, selectedCategory, selectedRestaurant),
     [locks, selectedCategory, selectedRestaurant],
+  );
+
+  const hasCuratedWindow = Boolean(
+    activeCuratedMenu?.orderStartAt || activeCuratedMenu?.orderEndAt,
+  );
+  const nowMs = useNowTick(hasCuratedWindow, 15_000);
+  const curatedWindowState = useMemo(
+    () => evaluateCuratedOrderWindow(activeCuratedMenu, nowMs),
+    [activeCuratedMenu, nowMs],
   );
 
   const restaurantAllItems = useMemo(() => {
@@ -714,6 +726,38 @@ export default function MenuItemGrid() {
                 >
                   {activeCuratedMenu.announcement}
                 </p>
+              )}
+              {curatedWindowState.hasWindow && (
+                <div className="flex items-center gap-2 flex-wrap mt-2">
+                  <span
+                    className={classNames('badge', {
+                      'badge-success': curatedWindowState.status === 'open',
+                      'badge-warning': curatedWindowState.status === 'upcoming',
+                      'badge-error': curatedWindowState.status === 'closed',
+                    })}
+                    style={{ fontSize: 11 }}
+                  >
+                    <Clock size={11} strokeWidth={1.75} />
+                    {curatedWindowState.countdownText}
+                  </span>
+                  <span className="label mono" style={{ color: 'var(--text-primary)' }}>
+                    點餐區間：{curatedWindowState.rangeText}
+                  </span>
+                  {!curatedWindowState.canOrder && (
+                    <span
+                      className="label"
+                      style={{
+                        color:
+                          curatedWindowState.status === 'closed'
+                            ? 'var(--error)'
+                            : 'var(--warning)',
+                        fontWeight: 600,
+                      }}
+                    >
+                      （{curatedWindowState.statusLabel}，僅供預覽）
+                    </span>
+                  )}
+                </div>
               )}
               <div className="flex items-center gap-2 flex-wrap mt-2">
                 {Array.isArray(activeCuratedMenu.allowedExtraIds) &&
